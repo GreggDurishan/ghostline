@@ -8,6 +8,12 @@ An HTML/JS attempt to accurately recreate Pac-Man gameplay — movement, ghost A
 
 ![Ghost pathing diagram](screenshots/pathingInfo.jpg)
 
+![Easy Map](screenshots/easyMap.jpg)
+
+![Medium Map](screenshots/mediumMap.jpg)
+
+![Hard Map End-Bug](screenshots/hardMap.jpg)
+
 ### Maps
 
 The classic 80s layout, plus generated easy, medium, and hard maps:
