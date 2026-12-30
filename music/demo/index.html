@@ -1,0 +1,776 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ABC → Web Audio demo</title>
+<script src="abcjs-basic-min.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    font-family: system-ui, sans-serif;
+    background: #14161f; color: #e8eaf2;
+    max-width: 960px; margin: 24px auto; padding: 0 16px;
+  }
+  #controls {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    background: #1d2030; border: 1px solid #2c3046; border-radius: 8px;
+    padding: 10px 12px; margin-bottom: 10px;
+  }
+  button, select {
+    background: #2a2f45; color: #e8eaf2; border: 1px solid #3a4060;
+    border-radius: 6px; padding: 6px 14px; font-size: 0.95rem; cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary { background: #3b6ea5; border-color: #4a80b8; }
+  label { font-size: 0.85rem; color: #aab0c8; display: flex; align-items: center; gap: 6px; }
+  input[type=range] { width: 110px; }
+  #progressRow {
+    display: flex; gap: 10px; align-items: center;
+    background: #1d2030; border: 1px solid #2c3046; border-radius: 8px;
+    padding: 8px 12px; margin-bottom: 12px;
+  }
+  #progress { flex: 1; width: auto; }
+  #timeLabel {
+    font-size: 0.8rem; color: #aab0c8; min-width: 96px;
+    font-variant-numeric: tabular-nums;
+  }
+  #status {
+    font-size: 0.85rem; color: #8fd18f; min-height: 1.2em; margin-bottom: 10px;
+    white-space: pre-wrap;
+  }
+  #status.error { color: #f08a8a; }
+  textarea {
+    width: 100%; box-sizing: border-box;
+    background: #10121a; color: #c8cde0; border: 1px solid #2c3046; border-radius: 8px;
+    font-family: ui-monospace, monospace; font-size: 0.8rem; padding: 8px;
+    resize: vertical;
+  }
+  #paper {
+    margin-top: 14px; background: #fdfdf6; border-radius: 8px; padding: 0;
+    overflow-x: auto; position: relative;
+    color: #111; /* abcjs text uses currentColor — keep it dark on the ivory panel */
+  }
+  #paper svg { display: block; }
+  #paper:empty { display: none; }
+  /* sheet title — styled as the top of the ivory paper; sits outside #paper
+     so renderAbc re-renders don't wipe it and the cursor coords stay aligned */
+  #scoreTitle {
+    margin-top: 14px; background: #fdfdf6; color: #111;
+    border-radius: 8px 8px 0 0; padding: 14px;
+    font-size: 1.6rem; font-weight: 600; text-align: center;
+  }
+  #scoreTitle:empty { display: none; }
+  #scoreTitle:not(:empty) + #paper { margin-top: 0; border-radius: 0 0 8px 8px; }
+  #bottomBar {
+    display: flex; gap: 10px; align-items: center;
+    background: #1d2030; border: 1px solid #2c3046; border-radius: 8px;
+    padding: 10px 12px; margin-top: 12px;
+  }
+  /* playhead cursor — we create the div, this gives it the look */
+  #paper .abcjs-cursor {
+    position: absolute;
+    background: rgba(59, 110, 165, 0.18);
+    border: 2px solid rgba(43, 90, 140, 0.75);
+    border-radius: 3px;
+    pointer-events: none;
+    box-sizing: border-box;
+    transition: left 90ms linear, top 90ms linear, width 90ms linear, height 90ms linear;
+  }
+</style>
+</head>
+<body>
+<div id="controls">
+  <select id="fileSelect">
+    <option value="">Loading songs…</option>
+  </select>
+  <input type="file" id="fileInput" accept=".abc,.txt" hidden>
+  <button id="playBtn" class="primary" disabled>Play</button>
+  <button id="stopBtn" disabled>Stop</button>
+  <label>Vol <input type="range" id="volume" min="0" max="100" value="70"></label>
+  <label>Loop <input type="checkbox" id="loop"></label>
+</div>
+
+<div id="progressRow">
+  <span id="timeLabel">0:00 / 0:00</span>
+  <input type="range" id="progress" min="0" max="100" step="0.5" value="0" disabled>
+</div>
+
+<div id="status">Loading…</div>
+<div id="scoreTitle"></div>
+<div id="paper"></div>
+<div id="bottomBar">
+  <button id="bottomPlayBtn" class="primary" disabled>Play</button>
+  <button id="topBtn">&#8593; Top</button>
+</div>
+
+<script>
+(function () {
+  var statusEl = document.getElementById('status');
+  var playBtn = document.getElementById('playBtn');
+  var stopBtn = document.getElementById('stopBtn');
+  var volumeEl = document.getElementById('volume');
+  var loopEl = document.getElementById('loop');
+  var fileSelect = document.getElementById('fileSelect');
+  var fileInput = document.getElementById('fileInput');
+  var progressEl = document.getElementById('progress');
+  var timeLabel = document.getElementById('timeLabel');
+  var paperEl = document.getElementById('paper');
+  var scoreTitleEl = document.getElementById('scoreTitle');
+  var bottomPlayBtn = document.getElementById('bottomPlayBtn');
+  var topBtn = document.getElementById('topBtn');
+
+  // ---- state ----
+  var loadedAbc = '';    // current ABC text (the editor textarea is gone — text lives here)
+  var baseBpm = null;
+  var notes = [];      // {pitch, startSec, durSec, vel, drum} — song seconds at base tempo
+  var totalSec = 0;
+  var songEnd = 0;     // last note's end — totalSec adds a 0.5s tail on top of this
+  var loopLenSec = 0;  // songEnd rounded up to whole beats — the loop period
+  var loopAnchor = 0;  // absolute ctx time of song second 0 for the current loop
+  var seekPos = 0;     // song-seconds position playback starts from
+  var ctx = null;
+  var bus = null;
+  var noiseBuf = null;
+  var drumCurve = null;
+  var vrc6WaveObj = null;
+  var vrc6DriveObj = null;
+  var liveNodes = [];
+  var playing = false;
+  var visualTune = null;   // rendered tune object — required for cursor timing
+  var cursorDiv = null;
+  var cursorTimer = null;  // TimingCallbacks driving the playhead
+  var progressTimer = null;
+  var endTimer = null;
+  var draggingSlider = false;
+  var playStartCtx = 0;    // ctx.currentTime when current playback began
+  var playScale = 1;       // tempo scale applied to current playback
+  var playFrom = 0;        // song-seconds offset of current playback
+
+  window.__demo = { noteCount: 0, bpm: null, totalSec: 0, playing: false, error: null, voices: 0, seekPos: 0 };
+
+  function setStatus(msg, isError) {
+    statusEl.textContent = msg;
+    statusEl.className = isError ? 'error' : '';
+    if (isError) window.__demo.error = msg;
+  }
+
+  // bottom bar mirrors playback state: Play when idle, Stop while playing
+  function syncBottomBtn() {
+    bottomPlayBtn.textContent = playing ? 'Stop' : 'Play';
+    bottomPlayBtn.disabled = !!window.__demo.error;
+  }
+
+  function fmtTime(s) {
+    s = Math.max(0, s);
+    var m = Math.floor(s / 60), r = Math.round(s % 60);
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  // ---- MIDI parsing (abcjs getMidiFile -> note events) ----
+  function parseMidi(u8) {
+    var hlen = (u8[4] << 24) | (u8[5] << 16) | (u8[6] << 8) | u8[7];
+    var ntrks = (u8[10] << 8) | u8[11];
+    var division = (u8[12] << 8) | u8[13];
+    var pos = 8 + hlen;
+    var tracks = [];
+    for (var t = 0; t < ntrks; t++) {
+      var tlen = (u8[pos + 4] << 24) | (u8[pos + 5] << 16) | (u8[pos + 6] << 8) | u8[pos + 7];
+      var end = pos + 8 + tlen;
+      var p = pos + 8, tick = 0, mpqn = 500000, runningStatus = 0;
+      var notesT = [], open = {};
+      while (p < end) {
+        var delta = 0, b;
+        do { b = u8[p++]; delta = (delta << 7) | (b & 0x7f); } while (b & 0x80);
+        tick += delta;
+        var status = u8[p];
+        if (status < 0x80) { status = runningStatus; } else { p++; runningStatus = status; }
+        var type = status & 0xf0;
+        if (status === 0xff) { // meta event
+          var mtype = u8[p++];
+          var len = 0;
+          do { b = u8[p++]; len = (len << 7) | (b & 0x7f); } while (b & 0x80);
+          if (mtype === 0x51 && len === 3) mpqn = (u8[p] << 16) | (u8[p + 1] << 8) | u8[p + 2];
+          p += len;
+        } else if (type === 0x90) { // note on/off
+          var pitch = u8[p++], vel = u8[p++];
+          var key = (status & 0x0f) * 128 + pitch;
+          if (vel > 0) {
+            open[key] = { pitch: pitch, startTick: tick, vel: vel };
+          } else if (open[key]) {
+            notesT.push({ pitch: open[key].pitch, startTick: open[key].startTick, vel: open[key].vel, endTick: tick });
+            delete open[key];
+          }
+        } else if (type === 0x80) { // note off
+          var p2 = u8[p++]; u8[p++];
+          var key2 = (status & 0x0f) * 128 + p2;
+          if (open[key2]) {
+            notesT.push({ pitch: open[key2].pitch, startTick: open[key2].startTick, vel: open[key2].vel, endTick: tick });
+            delete open[key2];
+          }
+        } else {
+          p += { 0xa0: 2, 0xb0: 2, 0xc0: 1, 0xd0: 1, 0xe0: 2 }[type] || 0;
+        }
+      }
+      for (var k in open) {
+        notesT.push({ pitch: open[k].pitch, startTick: open[k].startTick, vel: open[k].vel, endTick: tick });
+      }
+      tracks.push({ notes: notesT, mpqn: mpqn, division: division });
+      pos = end;
+    }
+    return { division: division, tracks: tracks };
+  }
+
+  // ---- parse + prepare ----
+  function prepare(renderScore) {
+    var abcText = loadedAbc;
+    try {
+      // audio pipeline: ABC -> MIDI bytes -> note events (no DOM needed)
+      var midiOut = ABCJS.synth.getMidiFile(abcText, { midiOutputType: 'binary' });
+      if (!midiOut || !midiOut.length) {
+        setStatus('No tune found in the ABC source.', true);
+        playBtn.disabled = true;
+        progressEl.disabled = true;
+        syncBottomBtn();
+        return;
+      }
+      var bytes = midiOut[0];
+      var midi = parseMidi(bytes);
+
+      // conductor tempo: first explicit tempo in the file
+      var globalMpqn = 500000;
+      for (var i = 0; i < midi.tracks.length; i++) {
+        if (midi.tracks[i].mpqn !== 500000) { globalMpqn = midi.tracks[i].mpqn; break; }
+      }
+      baseBpm = Math.round(6e7 / globalMpqn);
+
+      notes = [];
+      var voiceCount = 0;
+      var maxEnd = 0;
+      // voice ids from the V: headers, in score order — maps to MIDI note-track order
+      var voiceNames = [], seenV = {}, vm;
+      var vRe = /^V:\s*(\S+)/gm;
+      while ((vm = vRe.exec(abcText))) {
+        if (!seenV[vm[1]]) { seenV[vm[1]] = 1; voiceNames.push(vm[1]); }
+      }
+      var noteTrackIdx = 0;
+      var instNoteCount = 0;
+      var instLo = 127, instHi = 0;
+      for (var ti = 0; ti < midi.tracks.length; ti++) {
+        var tr = midi.tracks[ti];
+        if (tr.notes.length === 0) continue; // conductor track
+        voiceCount++;
+        var secPerTick = globalMpqn / 1e6 / tr.division;
+        // a track with a single distinct pitch is a pitched-drum line
+        var distinct = {};
+        for (var ni = 0; ni < tr.notes.length; ni++) distinct[tr.notes[ni].pitch] = 1;
+        var nDistinct = Object.keys(distinct).length;
+        var vname = (voiceNames[noteTrackIdx] || '').toLowerCase();
+        noteTrackIdx++;
+        var isDrum = nDistinct <= 1 || vname.indexOf('drum') !== -1;
+        // "Ins"/"Inst." voice header -> the buzzy accompaniment voice
+        var isInst = !isDrum && vname.indexOf('ins') !== -1;
+        if (isInst) instNoteCount += tr.notes.length;
+        for (var nj = 0; nj < tr.notes.length; nj++) {
+          var n = tr.notes[nj];
+          if (isInst) {
+            if (n.pitch < instLo) instLo = n.pitch;
+            if (n.pitch > instHi) instHi = n.pitch;
+          }
+          var startSec = n.startTick * secPerTick;
+          var durSec = Math.max(0.05, (n.endTick - n.startTick) * secPerTick);
+          if (startSec + durSec > maxEnd) maxEnd = startSec + durSec;
+          notes.push({ pitch: n.pitch, startSec: startSec, durSec: durSec, vel: n.vel / 127, drum: isDrum, inst: isInst });
+        }
+      }
+      window.__demo.instNotes = instNoteCount;
+      window.__demo.instRange = [instLo, instHi];
+      songEnd = maxEnd;
+      totalSec = maxEnd + 0.5;
+      // loop period: songEnd rounded up to a whole number of beats so the
+      // restart lands on the beat grid instead of leaving a dead gap
+      var beatSong = 60 / baseBpm;
+      loopLenSec = Math.ceil(songEnd / beatSong) * beatSong;
+      window.__demo.loopLenSec = loopLenSec;
+      seekPos = 0;
+
+      window.__demo.noteCount = notes.length;
+      window.__demo.bpm = baseBpm;
+      window.__demo.totalSec = totalSec;
+      window.__demo.voices = voiceCount;
+      window.__demo.seekPos = 0;
+      window.__demo.error = null;
+
+      progressEl.max = totalSec;
+      progressEl.value = 0;
+      progressEl.disabled = false;
+      timeLabel.textContent = '0:00 / ' + fmtTime(totalSec);
+      setStatus('Parsed OK — ' + voiceCount + ' voice(s), ' + notes.length + ' notes, ' +
+                fmtTime(totalSec) + ' at ' + baseBpm + ' BPM. Press Play.');
+      playBtn.disabled = false;
+      syncBottomBtn();
+    } catch (e) {
+      setStatus('Parse error: ' + e.message, true);
+      playBtn.disabled = true;
+      progressEl.disabled = true;
+      window.__demo.error = e.message;
+      syncBottomBtn();
+      return;
+    }
+    // score display (optional; audio works without it)
+    if (renderScore) {
+      try {
+        var rendered = ABCJS.renderAbc('paper', abcText);
+        visualTune = rendered && rendered.length ? rendered[0] : null;
+      } catch (e) {
+        visualTune = null; /* notation render failed — audio still ready */
+      }
+    }
+  }
+
+  // ---- audio ----
+  function ensureCtx() {
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      var comp = ctx.createDynamicsCompressor();
+      bus = ctx.createGain();
+      bus.gain.value = volumeEl.value / 100 * 0.8;
+      bus.connect(comp);
+      comp.connect(ctx.destination);
+      // one shared noise buffer for drum ticks
+      noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.2), ctx.sampleRate);
+      var d = noiseBuf.getChannelData(0);
+      for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      // saturation curve for the drum: soft-clips the sine so its low tone
+      // grows harmonics — audible weight even on small speakers
+      drumCurve = new Float32Array(257);
+      for (var ci = 0; ci < 257; ci++) {
+        drumCurve[ci] = Math.tanh(2.2 * (ci / 128 - 1));
+      }
+    }
+    if (ctx.state === 'suspended') ctx.resume();
+  }
+
+  function midiToFreq(p) { return 440 * Math.pow(2, (p - 69) / 12); }
+
+  // bright, gritty VRC6-style sawtooth: a clean sawtooth spectrum (all harmonics,
+  // no 7-notches) with a steep 1/sqrt(n) roll-off so the high harmonics stay strong
+  // — that's the buzz. Grit comes from the soft-clip drive in the inst branch.
+  function vrc6Wave() {
+    if (!vrc6WaveObj) {
+      var N = 64, real = new Float32Array(N), imag = new Float32Array(N);
+      for (var i = 1; i < N; i++) imag[i] = Math.pow(i, -0.5);
+      vrc6WaveObj = ctx.createPeriodicWave(real, imag);
+    }
+    return vrc6WaveObj;
+  }
+
+  // mild soft-clip curve for the inst voice — saturating the saw adds harmonics
+  // and a dirty, overdriven edge (the "grit" of a pushed chip amp)
+  function vrc6Drive() {
+    if (!vrc6DriveObj) {
+      var n = 1024, c = new Float32Array(n);
+      for (var i = 0; i < n; i++) {
+        var x = (i / (n - 1)) * 2 - 1;
+        c[i] = Math.tanh(x * 2.2);
+      }
+      vrc6DriveObj = c;
+    }
+    return vrc6DriveObj;
+  }
+
+  function positionCursorAt(ev) {
+    if (!ev || !cursorDiv) return;
+    if (ev.left === null || ev.left === undefined) return;
+    cursorDiv.style.left = ev.left + 'px';
+    cursorDiv.style.top = ev.top + 'px';
+    cursorDiv.style.width = ev.width + 'px';
+    cursorDiv.style.height = ev.height + 'px';
+  }
+
+  function moveCursor(ev) { positionCursorAt(ev); }
+
+  // probe instance: gives us noteTimings (event boxes + times) for static cursor
+  // and click-to-seek, without starting playback
+  var cursorProbe = null;
+  function getProbe() {
+    if (!visualTune) return null;
+    if (!cursorProbe) {
+      try {
+        cursorProbe = new ABCJS.TimingCallbacks(visualTune, {});
+      } catch (e) {
+        window.__demo.cursorError = e.message;
+        return null;
+      }
+    }
+    return cursorProbe;
+  }
+
+  // static cursor: park the indicator at a song position without playing
+  function showCursorAt(songSec) {
+    var probe = getProbe();
+    if (!probe) return;
+    try {
+      if (!cursorDiv) {
+        cursorDiv = document.createElement('div');
+        cursorDiv.className = 'abcjs-cursor';
+        paperEl.appendChild(cursorDiv);
+      }
+      var ms = songSec * 1000;
+      var list = probe.noteTimings;
+      var ev = null;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].type === 'event' && list[i].milliseconds >= ms - 100) { ev = list[i]; break; }
+      }
+      positionCursorAt(ev);
+    } catch (e) {
+      window.__demo.cursorError = e.message;
+    }
+  }
+
+  // click a note in the score -> jump to it
+  paperEl.addEventListener('click', function (e) {
+    var probe = getProbe();
+    var svg = paperEl.querySelector('svg');
+    if (!probe || !svg) return;
+    var rect = svg.getBoundingClientRect();
+    var x = e.clientX - rect.left;
+    var y = e.clientY - rect.top;
+    var list = probe.noteTimings;
+    var best = null, bestDist = Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      if (ev.type !== 'event' || ev.left === null || ev.left === undefined) continue;
+      // inside this event's box?
+      if (x >= ev.left && x <= ev.left + ev.width && y >= ev.top && y <= ev.top + ev.height) {
+        best = ev;
+        break;
+      }
+      var dx = x - (ev.left + ev.width / 2);
+      var dy = y - (ev.top + ev.height / 2);
+      var d = dx * dx + dy * dy;
+      if (d < bestDist) { bestDist = d; best = ev; }
+    }
+    if (best) seekTo(best.milliseconds / 1000);
+  });
+
+  function currentSongPos() {
+    if (!playing || !ctx) return seekPos;
+    var elapsed = (ctx.currentTime - playStartCtx) / playScale;
+    return Math.min(totalSec, playFrom + Math.max(0, elapsed));
+  }
+
+  function updateProgress() {
+    var pos = currentSongPos();
+    if (!draggingSlider) progressEl.value = pos;
+    timeLabel.textContent = fmtTime(pos) + ' / ' + fmtTime(totalSec);
+  }
+
+  function scheduleAll(loopRestart) {
+    clearTimeout(endTimer);
+    clearInterval(progressTimer);
+    if (cursorTimer) { try { cursorTimer.stop(); } catch (e) {} cursorTimer = null; }
+    if (!loopRestart) {
+      // fresh start: silence anything still ringing
+      for (var i = 0; i < liveNodes.length; i++) {
+        try { liveNodes[i].stop(); } catch (e) { /* not started yet */ }
+      }
+    }
+    // on a loop restart the old tails are left to ring into the new downbeat —
+    // cutting them here is what left a slight pause before the loop point
+    liveNodes = [];
+    playing = false;
+    window.__demo.playing = false;
+    ensureCtx();
+    var scale = 100 / 95; // 95% tempo — slightly slower than written
+    var fromSec = Math.min(seekPos, Math.max(0, totalSec - 0.05));
+    var t0;
+    if (loopRestart) {
+      // beat-grid restart: song second 0 lands exactly one loop length after
+      // the previous anchor — the gap is a whole number of beats, no drift
+      loopAnchor += loopLenSec * scale;
+      t0 = loopAnchor + fromSec * scale;
+    } else {
+      t0 = ctx.currentTime + 0.12;
+      loopAnchor = t0 - fromSec * scale; // absolute time of song second 0
+    }
+    playStartCtx = t0;
+    playScale = scale;
+    playFrom = fromSec;
+    window.__demo.loopAnchor = loopAnchor;
+    window.__demo.t0 = t0;
+    window.__demo.fromSec = fromSec;
+    window.__demo.ctxNow = ctx.currentTime;
+
+    var scheduled = 0;
+    for (var i = 0; i < notes.length; i++) {
+      var n = notes[i];
+      if (n.startSec < fromSec - 0.005) continue; // seeked past this note
+      scheduled++;
+      var start = t0 + (n.startSec - fromSec) * scale;
+      if (n.drum) {
+        // heavy foot drum: pitch-dropping sine, saturated for body, + beater click
+        var osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(170, start);
+        osc.frequency.exponentialRampToValueAtTime(32, start + 0.1);
+        var shaper = ctx.createWaveShaper();
+        shaper.curve = drumCurve;
+        shaper.oversample = '2x';
+        var g = ctx.createGain();
+        var peak = n.vel * 0.85;
+        var decay = Math.min(1.0, Math.max(0.5, n.durSec * scale));
+        g.gain.setValueAtTime(peak, start);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + decay);
+        osc.connect(shaper); shaper.connect(g); g.connect(bus);
+        osc.start(start);
+        osc.stop(start + decay + 0.05);
+        liveNodes.push(osc);
+        // beater click: short noise blip for foot punch
+        var click = ctx.createBufferSource();
+        click.buffer = noiseBuf;
+        var lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 1800;
+        var gc = ctx.createGain();
+        gc.gain.setValueAtTime(n.vel * 0.45, start);
+        gc.gain.exponentialRampToValueAtTime(0.0001, start + 0.02);
+        click.connect(lp); lp.connect(gc); gc.connect(bus);
+        click.start(start);
+        click.stop(start + 0.04);
+        liveNodes.push(click);
+      } else if (n.inst) {
+        // VRC6 sawtooth, three octaves below written — a very low growl; bright
+        // 1/sqrt(n) spectrum in vrc6Wave(), soft-clip grit below, sustained gate
+        var osc = ctx.createOscillator();
+        osc.setPeriodicWave(vrc6Wave());
+        osc.frequency.value = midiToFreq(n.pitch) / 8;
+        var sh = ctx.createWaveShaper();
+        sh.curve = vrc6Drive();
+        sh.oversample = '2x';
+        var g3 = ctx.createGain();
+        var peak3 = n.vel * 0.32;
+        // sustained: hold the full note length, then a very long ring-out tail
+        var gate3 = Math.max(0.06, n.durSec * scale);
+        g3.gain.setValueAtTime(0, start);
+        g3.gain.linearRampToValueAtTime(peak3, start + 0.012);
+        g3.gain.setValueAtTime(peak3, start + gate3 * 0.95);
+        g3.gain.exponentialRampToValueAtTime(0.0001, start + gate3 + 0.8);
+        osc.connect(sh); sh.connect(g3); g3.connect(bus);
+        osc.start(start);
+        osc.stop(start + gate3 + 0.9);
+        liveNodes.push(osc);
+      } else {
+        // chiptune lead: square wave with snappy envelope
+        var gate2 = Math.max(0.035, n.durSec * scale * 0.85);
+        var osc = ctx.createOscillator();
+        osc.type = 'square';
+        osc.frequency.value = midiToFreq(n.pitch);
+        var g2 = ctx.createGain();
+        var peak2 = n.vel * 0.26;
+        g2.gain.setValueAtTime(0, start);
+        g2.gain.linearRampToValueAtTime(peak2, start + 0.006);
+        g2.gain.linearRampToValueAtTime(peak2 * 0.75, start + 0.05);
+        g2.gain.setValueAtTime(peak2 * 0.75, start + gate2);
+        g2.gain.linearRampToValueAtTime(0.0001, start + gate2 + 0.025);
+        osc.connect(g2);
+        g2.connect(bus);
+        osc.start(start);
+        osc.stop(start + gate2 + 0.05);
+        liveNodes.push(osc);
+      }
+    }
+
+    playing = true;
+    window.__demo.playing = true;
+    window.__demo.seekPos = fromSec;
+    window.__demo.scheduledCount = scheduled;
+    playBtn.disabled = true;
+    stopBtn.disabled = false;
+    setStatus('Playing from ' + fmtTime(fromSec) + ' — ' + fmtTime((totalSec - fromSec) * scale) + ' remaining.');
+    syncBottomBtn();
+
+    // playhead cursor, driven directly by TimingCallbacks so it can seek
+    if (visualTune) {
+      try {
+        if (!cursorDiv) {
+          cursorDiv = document.createElement('div');
+          cursorDiv.className = 'abcjs-cursor';
+          paperEl.appendChild(cursorDiv);
+        }
+        cursorTimer = new ABCJS.TimingCallbacks(visualTune, {
+          qpm: baseBpm / scale,
+          eventCallback: moveCursor
+        });
+        // the cursor timeline is qpm-scaled (stretched by `scale`); fromSec is in
+        // native seconds, so convert it into the cursor's time base or it lands early
+        if (fromSec > 0.05) cursorTimer.setProgress(fromSec * scale, 'seconds');
+        cursorTimer.start();
+      } catch (e) {
+        cursorDiv = null;
+        cursorTimer = null;
+        window.__demo.cursorError = e.message;
+      }
+    }
+
+    // progress ticker
+    clearInterval(progressTimer);
+    progressTimer = setInterval(updateProgress, 250);
+    updateProgress();
+
+    // re-enable the UI when the song runs out — or loop it on the beat grid
+    clearTimeout(endTimer);
+    if (loopEl.checked) {
+      // absolute time of the grid point: song second loopLenSec of this iteration
+      var restartAt = loopAnchor + loopLenSec * scale;
+      // fire early enough that scheduling 1700+ nodes finishes before the grid point
+      var lead = Math.max(0, (restartAt - ctx.currentTime - 0.2) * 1000);
+      endTimer = setTimeout(function () {
+        seekPos = 0;
+        scheduleAll(true); // beat-grid restart
+      }, lead);
+    } else {
+      // stop-mode waits for the tail to ring out
+      endTimer = setTimeout(function () {
+        seekPos = 0;
+        stopPlaying(true);
+        setStatus('Finished — press Play to restart.');
+      }, (totalSec - fromSec) * scale * 1000 + 400);
+    }
+  }
+
+  function stopPlaying(updateUi) {
+    clearTimeout(endTimer);
+    clearInterval(progressTimer);
+    if (cursorTimer) { try { cursorTimer.stop(); } catch (e) {} cursorTimer = null; }
+    // cursorDiv stays parked at its last position (shows where we stopped/seeked)
+    for (var i = 0; i < liveNodes.length; i++) {
+      try { liveNodes[i].stop(); } catch (e) { /* not started yet */ }
+    }
+    liveNodes = [];
+    // NOTE: never disconnect the bus here — it is created once in ensureCtx and
+    // must stay wired to the compressor/destination, or every later play is silent.
+    playing = false;
+    window.__demo.playing = false;
+    if (updateUi !== false) {
+      playBtn.disabled = false;
+      stopBtn.disabled = true;
+      if (!window.__demo.error) setStatus('Stopped at ' + fmtTime(seekPos) + '. Press Play to resume.');
+      syncBottomBtn();
+    }
+  }
+
+  function seekTo(sec) {
+    seekPos = Math.max(0, Math.min(sec, totalSec - 0.05));
+    window.__demo.seekPos = seekPos;
+    if (playing) {
+      scheduleAll();
+    } else {
+      timeLabel.textContent = fmtTime(seekPos) + ' / ' + fmtTime(totalSec);
+      showCursorAt(seekPos);
+      setStatus('Position set to ' + fmtTime(seekPos) + '. Press Play.');
+    }
+  }
+
+  // ---- wiring ----
+  // wrap: a bare reference would pass the click event as loopRestart
+  playBtn.addEventListener('click', function () { scheduleAll(); });
+  stopBtn.addEventListener('click', function () { stopPlaying(true); });
+  bottomPlayBtn.addEventListener('click', function () {
+    if (playing) stopPlaying(true); else scheduleAll();
+  });
+  topBtn.addEventListener('click', function () {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  volumeEl.addEventListener('input', function () {
+    if (bus) bus.gain.value = volumeEl.value / 100 * 0.8;
+  });
+
+  progressEl.addEventListener('input', function () {
+    draggingSlider = true;
+    timeLabel.textContent = fmtTime(parseFloat(progressEl.value)) + ' / ' + fmtTime(totalSec);
+  });
+  progressEl.addEventListener('change', function () {
+    draggingSlider = false;
+    seekTo(parseFloat(progressEl.value));
+  });
+
+  function loadText(text, label) {
+    loadedAbc = text;
+    // sheet title: last path segment of the label, minus the extension
+    var stem = (label || '').split('/').pop().replace(/\.[^.]+$/, '');
+    scoreTitleEl.textContent = stem;
+    prepare(true);
+    if (!window.__demo.error) setStatus(statusEl.textContent + '  [' + label + ']');
+  }
+
+  function loadUrl(url) {
+    fetch(encodeURI(url), { cache: 'reload' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status + ' for ' + url);
+      return r.text();
+    }).then(function (text) {
+      loadText(text, url);
+    }).catch(function (e) {
+      setStatus('Could not load ' + url + ': ' + e.message, true);
+    });
+  }
+
+  // populate the song dropdown from the /music/ directory listing (.abc files)
+  function populateSongList() {
+    fetch('/music/').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text();
+    }).then(function (html) {
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var links = doc.querySelectorAll('a');
+      var files = [];
+      for (var i = 0; i < links.length; i++) {
+        var href = links[i].getAttribute('href') || '';
+        var name = (links[i].textContent || '').trim();
+        var decoded = decodeURIComponent(href);
+        if (!/\.abc$/i.test(name) && !/\.abc$/i.test(decoded)) continue;
+        files.push({ value: '/music/' + decoded, label: (name || decoded).replace(/\.abc$/i, '') });
+      }
+      files.sort(function (a, b) { return a.label.localeCompare(b.label); });
+      fileSelect.innerHTML = '';
+      for (var j = 0; j < files.length; j++) {
+        var o = document.createElement('option');
+        o.value = files[j].value;
+        o.textContent = files[j].label;
+        fileSelect.appendChild(o);
+      }
+      var custom = document.createElement('option');
+      custom.value = '__custom__';
+      custom.textContent = 'Load .abc file…';
+      fileSelect.appendChild(custom);
+      if (files.length) loadUrl(fileSelect.value);
+      else setStatus('No .abc files in /music/', true);
+    }).catch(function (e) {
+      setStatus('Could not list /music/: ' + e.message, true);
+    });
+  }
+
+  fileSelect.addEventListener('change', function () {
+    if (fileSelect.value === '__custom__') {
+      fileInput.click();
+      fileSelect.value = fileSelect.options[0].value;
+    } else {
+      loadUrl(fileSelect.value);
+    }
+  });
+
+  fileInput.addEventListener('change', function () {
+    var f = fileInput.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () { loadText(reader.result, f.name); };
+    reader.readAsText(f);
+    fileInput.value = '';
+  });
+
+  populateSongList();
+})();
+</script>
+</body>
+</html>

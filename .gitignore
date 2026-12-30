@@ -1,0 +1,22 @@
+# Large model/media binaries
+*.gguf
+*.mp4
+
+# Archives
+*.rar
+*.7z
+*.zip
+
+# Tool / profile directories
+.claude/
+.playwright-cli/
+.qa-profile/
+node_modules/
+__pycache__/
+
+# Scratch notes (never read, never commit)
+scratchwork*.txt
+
+# Stale diagnostic scratch artifacts (never commit)
+_*.js
+_*.json

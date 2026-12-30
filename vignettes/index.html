@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reef Games — Vignettes</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>The Reef Games — Truce Tournament</h1>
+      <p class="sub">10 storyboards &times; 10 variations = 100 vignettes &middot; 60fps</p>
+    </header>
+
+    <div class="stage">
+      <canvas id="cv" width="960" height="540"></canvas>
+    </div>
+
+    <div class="controls">
+      <button id="playBtn" title="Play / Pause (Space)">&#9654; Play</button>
+      <button id="resetBtn" title="Reset (R)">&#8634; Reset</button>
+      <span class="frame"><span id="frameNow">0</span> / <span id="frameMax">0</span> frames</span>
+      <span class="hint">Space = play/pause &middot; R = reset &middot; &larr;/&rarr; = step</span>
+    </div>
+
+    <div class="progress">
+      <div class="bar" id="bar"></div>
+    </div>
+
+    <div class="picker">
+      <label for="sel">Animation</label>
+      <select id="sel"></select>
+      <span class="count" id="count"></span>
+    </div>
+  </div>
+
+  <script src="engine.js"></script>
+  <script src="animations.js"></script>
+  <script src="viewer.js"></script>
+</body>
+</html>

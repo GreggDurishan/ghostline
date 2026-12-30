@@ -1,0 +1,23 @@
+Ghostline - Copyright [2026] [gregg durishan]
+
+PAC-MAN™ & © 1980 Bandai Namco Entertainment Inc.
+PAC-MAN and all related characters and elements are trademarks of and © Bandai Namco Entertainment Inc.
+
+The PacBible was generated from agent-research into
+- The Pac-Man Dossier by Jamey Pittman
+  (https://www.gamedeveloper.com/design/the-pac-man-dossier)
+- Pac-Man Emulation Guide by Chris Lomont
+  (https://www.lomont.org/software/games/pacman/PacmanEmulation.pdf)
+
+Ghostline was designed to implement the PacBible's specifications accurately, as adapted to the GameBible.
+
+The map-generator and resulting maps were created by adapting Shaun Lebron's Tetris-fill algorithm.
+(https://github.com/shaunlebron/pacman-mazegen/tree/gh-pages) (https://shaunlebron.github.io/pacman-mazegen/)
+
+"Abale Ndikuwuzeni" is copyright Gasper Nali. Adapted with Sheetsage2.
+
+Claude, Swift1.5-Qwen3.8-27b, Qwen4-35B-A3B, and Muse-Glimmer-1.5-30B assisted development.
+
+GhostLine is licensed under CC BY-NC-SA 4.0. 
+To view a copy of this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
+Please do not remove upstream credit from the game infopanel.

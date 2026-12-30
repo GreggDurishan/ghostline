@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0a0a12">
+  <meta name="description" content="GHOSTLINE — an HTML/JS attempt to accurately recreate Pac-Man gameplay.">
+  <title>GHOSTLINE</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="game-shell">
+    <!-- Header row: square controls button left, HUD, square info button right. Width set by fitCanvas() to canvas width. -->
+    <div class="header-row" id="header-row">
+      <button id="controls-btn" class="controls-btn" type="button" aria-expanded="false" aria-label="Controls panel" title="Controls">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+          <g stroke="currentColor" stroke-width="2">
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(45 12 12)"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(90 12 12)"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(135 12 12)"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(180 12 12)"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(225 12 12)"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(270 12 12)"/>
+            <rect x="10.8" y="2.5" width="2.4" height="5" rx="1" transform="rotate(315 12 12)"/>
+          </g>
+          <circle cx="12" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/>
+          <circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/>
+        </svg>
+      </button>
+      <div class="hud">
+        <div class="stat">
+          <span class="stat-label">mode</span>
+          <span id="mapmode" class="stat-value">80s</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Score</span>
+          <span id="score" class="stat-value">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Lives</span>
+          <span id="lives" class="stat-value">3</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Level</span>
+          <span id="level" class="stat-value">1</span>
+        </div>
+      </div>
+      <button id="info-btn" class="info-btn" type="button" aria-expanded="false" aria-label="Info panel" title="Info">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2"/>
+          <text x="12" y="16" text-anchor="middle" font-family="monospace" font-size="12" font-weight="bold" fill="currentColor">i</text>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Canvas wrapper: sized by fitCanvas(), contains canvas + overlays + info panel. -->
+    <div class="game-area" id="game-area">
+      <canvas id="game" width="672" height="736"></canvas>
+
+      <div id="joystick-base" aria-hidden="true"></div>
+      <div id="joystick-stick" aria-hidden="true"></div>
+      <div id="joystick-knob" aria-hidden="true"></div>
+
+      <div id="start-overlay" class="overlay">
+        <h2 class="overlay-title">GHOSTLINE</h2>
+        <p class="overlay-subtitle">A HTML/JS attempt to accurately recreate Pac-man gameplay</p>
+        <button id="start-btn" class="overlay-btn">Start<br><span class="btn-hint">press space<br>or any direction</span></button>
+      </div>
+
+      <div id="gameover-overlay" class="overlay hidden">
+        <h2 class="overlay-title">Game Over</h2>
+        <p class="overlay-final">Final score: <span id="final-score">0</span></p>
+        <button id="restart-btn" class="overlay-btn">Play Again<br><span class="btn-hint">(press space)</span></button>
+      </div>
+
+      <div id="win-overlay" class="overlay hidden">
+        <h2 class="overlay-title">End Bug — Game Over</h2>
+        <p class="overlay-final">Final score: <span id="win-score">0</span></p>
+        <button id="win-btn" class="overlay-btn">Start Over</button>
+      </div>
+
+      <div id="pause-overlay" class="overlay hidden">
+        <button id="pause-btn" class="overlay-btn">Paused<br><span class="btn-hint">(press space)</span></button>
+      </div>
+
+      <!-- Overlay info panel: absolute inside the canvas wrapper. -->
+      <aside class="info-panel" id="info-panel" aria-hidden="true">
+        <header class="info-panel-header">
+          <span class="info-panel-title">Info</span>
+          <span class="panel-key-hint">(Press ?)</span>
+          <button id="panel-close" class="info-panel-close" type="button" aria-label="Close info panel">×</button>
+        </header>
+        <div class="info-panel-body" id="info-panel-body">
+
+          <details class="info-section" open>
+            <summary>Ghosts</summary>
+            <div class="info-content" id="ghost-list"></div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Scoring</summary>
+            <div class="info-content">
+              <ul class="info-list">
+                <li>Pellet: <span id="sc-pellet"></span> · Power pellet: <span id="sc-power"></span></li>
+                <li>Ghost-eat chain: <span id="sc-chain"></span> (capped at the last value; resets on fright expiry, death, or a new power pellet)</li>
+                <li>Level-clear bonus: <span id="sc-clear"></span> (on the last pellet or power pellet)</li>
+                <li>Extra life: one extra life at <span id="sc-life"></span> points.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Fruits</summary>
+            <div class="info-content">
+              <p>Spawns twice per level (at 70 and 170 dots eaten; power pellets don't count), visible for a random 9–10 s.</p>
+              <div id="fruit-list"></div>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Player/Ghost Speed</summary>
+            <div class="info-content">
+              <p>Player base speed (tiles/s, medium & 80s): L1 <span id="ps-band-0"></span> · L2–4 <span id="ps-band-1"></span> · L5–20 <span id="ps-band-2"></span> · L21+ <span id="ps-band-3"></span>. Difficulty scaling: easy ×0.85, medium & 80s ×1.0, hard ×1.10.</p>
+              <p>Eating never changes speed — it causes a brief <strong>pause</strong>: 1 frame for a regular dot, 3 frames for a power pellet. While ghosts are frightened, the player speeds up: L1 90%, L2–4 95%, L5+ unchanged (see the frightened player-speed row below).</p>
+              <p>Ghost speeds (tiles/s, medium & 80s):</p>
+              <table class="info-table">
+                <thead>
+                  <tr><th>Ghost speed</th><th>L1</th><th>L2–4</th><th>L5–20</th><th>L21+</th></tr>
+                </thead>
+                <tbody id="ghost-speed-body"></tbody>
+              </table>
+              <p>Player: a perpendicular turn is a 4-frame diagonal maneuver at <strong>double speed</strong> (1 px old + 1 px new per frame) — no slowdown, and reversal is instant from the current position. Ghost: turns only at tile centers — no corner-cutting, no 180° reversal.</p>
+              <div class="corner-row" id="corner-row"></div>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Scatter / chase</summary>
+            <div class="info-content">
+              <p><strong>Scatter:</strong> the ghosts ignore the player — each heads to its assigned corner of the map and circles it once reached. <strong>Chase:</strong> each ghost hunts using its normal personality.</p>
+              <p>A level starts in scatter. The phases run S1→C1→S2→C2→S3→C3→S4, then chase forever. The phase timer pauses while a ghost is frightened.</p>
+              <table class="info-table">
+                <thead>
+                  <tr><th>Level</th><th>S1</th><th>C1</th><th>S2</th><th>C2</th><th>S3</th><th>C3</th><th>S4</th></tr>
+                </thead>
+                <tbody id="schedule-body"></tbody>
+              </table>
+              <p>S1–S4 are the scatter phase durations, C1–C3 the chase durations (seconds). The 3rd chase is a long fixed phase (1033 s on L1–4, 1037 s on L5+) and the 4th scatter is a brief 1/60 s reversal; after that the ghosts chase for the rest of the level.</p>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Ghost house</summary>
+            <div class="info-content">
+              <p>At level start, Angler is already outside the house. The other three wait inside, each at its own slot, until a <strong>dot release</strong>: a ghost stays in the house until a set number of dots has been eaten, then it exits through the door. The dot limits depend on the level (L1, L2, L3+):</p>
+              <table class="info-table">
+                <thead>
+                  <tr><th>Ghost</th><th>L1</th><th>L2</th><th>L3+</th><th>After death</th></tr>
+                </thead>
+                <tbody id="ghost-house-body"></tbody>
+              </table>
+              <p>At level start each waiting ghost has its own limit: the most-preferred ghost in the house (Coral, then Lumen, then Clove) counts dots toward its limit, and the next ghost's count starts from 0 once it exits. A limit of 0 means the ghost exits straight away — so from L3+ all three leave immediately. If no dots are eaten for 4 s (3 s on L5+), the most-preferred ghost in the house is forced out.</p>
+              <p>After a death, the personal limits are replaced by a single shared dot counter: 7 dots releases Coral, 17 Lumen, 32 Clove — whichever of the three is still in the house.</p>
+              <p>An eaten ghost returns as eyes at 2× speed, respawns at its house slot, and exits immediately — not via the dot counter.</p>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Frightened durations</summary>
+            <div class="info-content">
+              <table class="info-table">
+                <thead>
+                  <tr><th>Level</th><th>Seconds</th></tr>
+                </thead>
+                <tbody id="frightened-body"></tbody>
+              </table>
+              <p>L19+ = 0 — instant 180° reversal, no frightened state.</p>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Elroy speedup</summary>
+            <div class="info-content">
+              <p>Angler only. The red ghost speeds up when the number of regular dots remaining falls to a threshold: the <strong>1st speedup</strong> brings it to the level's player speed, the <strong>2nd speedup</strong> brings it to 5 percentage points above the player's speed (85% L1 / 95% L2–4 / 105% L5+). Suspended after Angler's death until Clove leaves the house.</p>
+              <table class="info-table">
+                <thead>
+                  <tr><th>Levels</th><th>1st speedup (dots left)</th><th>2nd speedup (dots left)</th></tr>
+                </thead>
+                <tbody id="elroy-body"></tbody>
+              </table>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Red zones & pink zones</summary>
+            <div class="info-content">
+              <p><strong>Red zones</strong> are areas where ghosts cannot turn <strong>up</strong> on paths while in scatter or chase mode. Frightened ghosts ignore the rule.</p>
+              <p><strong>Pink zones</strong> are the stretches at the ends of the warp tunnels, where ghosts slow down. This applies in every mode, including frightened, so the tunnel entrances give the player a little more breathing room.</p>
+            </div>
+          </details>
+
+          <details class="info-section" open>
+            <summary>Credit</summary>
+            <div class="info-content">
+              <p>By gregg durishan</p>
+              <p>Special Thanks to <a href="https://www.gamedeveloper.com/design/the-pac-man-dossier" target="_blank" rel="noopener">Jamey Pittman</a>, <a href="https://www.lomont.org/software/games/pacman/PacmanEmulation.pdf" target="_blank" rel="noopener">Chris Lomont</a>, <a href="https://shaunlebron.github.io/pacman-mazegen/" target="_blank" rel="noopener">Shaun Lebron</a>, and <a href="https://www.youtube.com/watch?v=0cmWi0vn5Y4" target="_blank" rel="noopener">Gasper Nali</a>. GhostLine is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>.</p>
+            </div>
+          </details>
+
+        </div>
+        <footer class="panel-footer">
+          <button id="panel-close-bottom" class="panel-close-bottom" type="button" aria-label="Close info panel">Close</button>
+        </footer>
+      </aside>
+
+      <!-- Overlay controls panel: absolute inside the canvas wrapper, anchored at the controls button (top-left). -->
+      <aside class="controls-panel" id="controls-panel" aria-hidden="true">
+        <header class="controls-panel-header">
+          <span class="controls-panel-title">Controls</span>
+          <span class="panel-key-hint">(Press M)</span>
+          <button id="controls-close" class="controls-panel-close" type="button" aria-label="Close controls panel">×</button>
+        </header>
+        <div class="controls-panel-body" id="controls-panel-body">
+
+          <div class="controls">
+            <label class="control">
+              <span class="stat-label">Map mode</span>
+              <select id="mapmode-select">
+                <option value="80s" selected>80s</option>
+                <option value="easy">Easy</option>
+                <option value="medium">Medium</option>
+                <option value="hard">Hard</option>
+              </select>
+            </label>
+            <label class="control">
+              <span class="stat-label">Level</span>
+              <select id="map-select"></select>
+            </label>
+          </div>
+
+          <div class="volume-control">
+            <div class="volume-row">
+              <span class="stat-label">Game speed</span>
+              <input type="range" id="gamespeed" min="0" max="300" value="100">
+              <span id="gamespeed-pct" class="volume-pct">100%</span>
+            </div>
+          </div>
+
+          <div class="target-display-control">
+            <span class="stat-label">Target-display info</span>
+            <div class="target-display-switches">
+              <span class="target-display-item"><span>All</span><label class="switch"><input id="target-display-all" type="checkbox"><span class="slider"></span></label></span>
+              <span class="target-display-item"><span>Angler</span><label class="switch"><input id="target-display-1" type="checkbox"><span class="slider"></span></label></span>
+              <span class="target-display-item"><span>Lumen</span><label class="switch"><input id="target-display-2" type="checkbox"><span class="slider"></span></label></span>
+              <span class="target-display-item"><span>Coral</span><label class="switch"><input id="target-display-3" type="checkbox"><span class="slider"></span></label></span>
+              <span class="target-display-item"><span>Clove</span><label class="switch"><input id="target-display-4" type="checkbox"><span class="slider"></span></label></span>
+            </div>
+          </div>
+
+          <div class="zones-control">
+            <span class="stat-label">Display Red/Pink Zones</span>
+            <span class="panel-key-hint">(See Info Panel)</span>
+            <label class="switch"><input id="display-zones" type="checkbox"><span class="slider"></span></label>
+          </div>
+
+          <div class="volume-control">
+            <div class="volume-row">
+              <span class="stat-label">Music</span>
+              <input type="range" id="music-volume" min="0" max="100" value="20">
+              <span id="music-volume-pct" class="volume-pct">20%</span>
+              <button id="music-toggle" class="volume-btn" aria-pressed="false" title="Unmuted — click to mute">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/>
+                  <path class="vol-wave" d="M16 8c1.5 1 2.5 2.4 2.5 4s-1 3-2.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  <line class="vol-slash" x1="17" y1="7" x2="21" y2="17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
+            <div class="volume-row">
+              <span class="stat-label">SFX</span>
+              <input type="range" id="sfx-volume" min="0" max="100" value="100">
+              <span id="sfx-volume-pct" class="volume-pct">100%</span>
+              <button id="sfx-toggle" class="volume-btn" aria-pressed="false" title="Unmuted — click to mute">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/>
+                  <path class="vol-wave" d="M16 8c1.5 1 2.5 2.4 2.5 4s-1 3-2.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  <line class="vol-slash" x1="17" y1="7" x2="21" y2="17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+        </div>
+        <footer class="panel-footer">
+          <button id="controls-close-bottom" class="panel-close-bottom" type="button" aria-label="Close controls panel">Close</button>
+        </footer>
+      </aside>
+    </div>
+  </main>
+
+  <script src="js/config.js?v=2"></script>
+  <script src="js/coords.js?v=2"></script>
+  <script src="js/maps.js?v=2"></script>
+  <script src="js/state.js?v=2"></script>
+  <script src="js/player.js?v=2"></script>
+  <script src="js/ghosts.js?v=2"></script>
+  <script src="js/rules.js?v=2"></script>
+  <script src="js/god-faces.js?v=2"></script>
+  <script src="js/render.js?v=2"></script>
+  <script src="music/demo/abcjs-basic-min.js"></script>
+  <script src="js/audio.js?v=2"></script>
+  <script src="js/input-ui.js?v=2"></script>
+  <script src="js/main.js?v=2"></script>
+  <script src="js/info-panel.js?v=2"></script>
+</body>
+</html>

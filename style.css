@@ -1,0 +1,832 @@
+/* GHOSTLINE — dark arcade theme */
+
+:root {
+  --bg: #0a0a12;
+  --panel: #12121f;
+  --frame: #2a2a45;
+  --accent: #00e5ff;
+  --accent-2: #ff2d78;
+  --text: #e8e8f2;
+  --text-dim: #8a8aa8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  background-image: radial-gradient(circle at 50% 0%, #16162a 0%, var(--bg) 70%);
+  color: var(--text);
+  font-family: "Courier New", Courier, "Lucida Console", Consolas, monospace;
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+}
+
+.game-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+
+/* Header row: square controls button left, HUD, square info button right; width = canvas width (set by fitCanvas()). */
+.header-row {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+}
+
+.info-btn {
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  align-self: stretch;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.info-btn svg { color: var(--accent); }
+.info-btn:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
+.info-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+
+.controls-btn {
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  align-self: stretch;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.controls-btn svg { color: var(--accent); }
+.controls-btn:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
+.controls-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+
+/* Overlay info panel — absolute inside the canvas wrapper. */
+.info-panel {
+  position: absolute;
+  top: 0;
+  /* Collapsed: zero-size at the wrapper's top-right corner (-2px for the border). */
+  left: calc(100% - 2px);
+  width: 0;
+  height: 0;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  transform-origin: top right;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  transition: width 300ms ease, height 300ms ease, opacity 300ms ease,
+              transform 300ms ease, left 300ms ease, visibility 300ms;
+}
+
+.info-panel.open {
+  left: 50%;
+  margin-left: calc(-0.5 * min(92vw, 560px));
+  width: min(92vw, 560px);
+  /* Hug content, capped at the canvas wrapper height (not 100dvh: the
+     wrapper starts below the HUD, so 100dvh would push the footer below
+     the viewport). Tall content scrolls in the body; the footer stays
+     in-flow. */
+  height: auto;
+  max-height: 100%;
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Overlay controls panel — absolute inside the canvas wrapper. Mirrors the
+   info panel, but anchored at the controls button (top-left): it grows
+   down and to the right to the centered position. */
+.controls-panel {
+  position: absolute;
+  top: 0;
+  /* Collapsed: zero-size at the wrapper's top-left corner. */
+  left: 0;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  transform-origin: top left;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  transition: width 300ms ease, height 300ms ease, opacity 300ms ease,
+              transform 300ms ease, left 300ms ease, visibility 300ms;
+}
+
+.controls-panel.open {
+  left: 50%;
+  margin-left: calc(-0.5 * min(92vw, 560px));
+  width: min(92vw, 560px);
+  /* Same as the info panel: hug content, capped at wrapper height. */
+  height: auto;
+  max-height: 100%;
+  opacity: 1;
+  visibility: visible;
+}
+
+.controls-panel-close {
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1;
+  width: 32px;
+  height: 32px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.controls-panel-close:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
+
+.controls-panel-header {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-start;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--frame);
+}
+
+.controls-panel-header .controls-panel-close { margin-left: auto; }
+
+.controls-panel-title {
+  font-size: 14px;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: var(--accent);
+  text-shadow: 0 0 8px rgba(0, 229, 255, 0.5);
+}
+
+/* Section labels inside the controls panel (Map mode, Level, Volume, and
+   any future sections) are red; the header stays blue like the info panel. */
+.controls-panel .stat-label { color: var(--accent-2); }
+
+/* Key hint after each panel title (Press M / Press ?). */
+.panel-key-hint {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--text-dim);
+}
+
+.controls-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 0;
+}
+
+/* Bottom-right Close button for both overlay panels. In-flow as the last
+   flex child of the panel (only the body scrolls), so it stays visible at
+   the panel's bottom without covering text: text scrolls inside the body
+   above it, and at max scroll the last text ends at the footer's top. */
+.panel-footer {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  background: var(--panel);
+}
+
+.panel-close-bottom {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 8px 14px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.panel-close-bottom:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
+
+.info-panel-close {
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1;
+  width: 32px;
+  height: 32px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.info-panel-close:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
+
+.info-panel-header {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-start;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--frame);
+}
+
+.info-panel-header .info-panel-close { margin-left: auto; }
+
+.info-panel-title {
+  font-size: 14px;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: var(--accent);
+  text-shadow: 0 0 8px rgba(0, 229, 255, 0.5);
+}
+
+.info-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 0;
+}
+
+.info-section {
+  border-bottom: 1px solid var(--frame);
+}
+
+.info-section:last-child {
+  border-bottom: none;
+}
+
+.info-section summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--accent-2);
+  list-style: none;
+}
+
+.info-section summary::before {
+  content: "▸ ";
+  color: var(--text-dim);
+}
+
+.info-section[open] summary::before {
+  content: "▾ ";
+}
+
+.info-section summary::-webkit-details-marker {
+  display: none;
+}
+
+.info-section .info-content {
+  padding: 0 12px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.info-content p {
+  margin: 4px 0;
+}
+
+.info-content ul.info-list {
+  margin: 4px 0;
+  padding-left: 16px;
+}
+
+.info-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+
+.info-row p {
+  margin: 2px 0 0;
+  color: var(--text-dim);
+}
+
+.ghost-name {
+  letter-spacing: 1px;
+}
+
+.info-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 6px 0;
+}
+
+.info-table th,
+.info-table td {
+  border: 1px solid var(--frame);
+  padding: 3px 6px;
+  text-align: center;
+}
+
+.info-table th {
+  font-size: 10px;
+  font-weight: normal;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.corner-svg {
+  display: block;
+  width: 100%;
+  max-width: 184px;
+  margin: 8px 0;
+}
+
+.corner-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 16px;
+  margin: 8px 0;
+}
+
+.corner-row .corner-svg {
+  flex: 1 1 0;
+  max-width: 140px;
+}
+
+/* Controls moved into the panel (canvas-size inputs dropped — auto-fit). */
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 12px 4px;
+}
+
+.control {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.control select {
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.control select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.4);
+}
+
+/* Target-display info: horizontal All + per-ghost switches (render-only). */
+.target-display-control {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 12px 12px 4px;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.zones-control {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 12px 4px;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.target-display-switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.target-display-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.switch .slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 20px;
+  background: var(--frame);
+  border: 1px solid var(--frame);
+  transition: background 0.2s;
+  cursor: pointer;
+}
+
+.switch .slider::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  transition: transform 0.2s, background 0.2s;
+}
+
+.switch input:checked + .slider {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.switch input:checked + .slider::before {
+  transform: translateX(16px);
+  background: var(--bg);
+}
+
+.switch input:focus-visible + .slider {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.4);
+}
+
+/* Volume control (Music / SFX sliders + mute buttons) */
+.volume-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 12px 4px;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.volume-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.volume-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+.volume-pct {
+  min-width: 3ch;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.volume-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.volume-btn:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.4);
+}
+
+.volume-btn.muted {
+  color: var(--text-dim);
+}
+
+.volume-btn.muted .vol-wave {
+  display: none;
+}
+
+.volume-btn:not(.muted) .vol-slash {
+  display: none;
+}
+
+/* HUD */
+.hud {
+  display: flex;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.stat {
+  flex: 1;
+  background: var(--panel);
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.stat-label {
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.stat-value {
+  font-size: 18px;
+  font-weight: bold;
+  color: var(--accent-2);
+  text-shadow: 0 0 8px rgba(255, 45, 120, 0.6);
+}
+
+/* Canvas frame — sized to fit the canvas at its true pixel size
+   (the canvas is the cropped grid (cols−2) × TILE_SIZE by (rows−2) × TILE_SIZE;
+   dimensions vary per map mode via CONFIG.TILE_SIZES:
+   easy 572x660 / medium 608x672 / hard 800x864 / 80s 624x696) */
+.game-area {
+  position: relative;
+  touch-action: none;
+}
+
+#game {
+  display: block;
+  background: #05050c;
+  border: 3px solid var(--frame);
+  border-radius: 8px;
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.25), inset 0 0 18px rgba(0, 0, 0, 0.8);
+  touch-action: none;
+}
+
+/* Floating joystick indicator: translucent neutral base plate (96px = 2x
+   travel) centred on the anchor, a dark lever stick from the anchor to
+   the knob, and a translucent red ball knob (40px) clamped to the 48px
+   travel radius. Hidden by default; JS positions them relative to
+   #game-area. Above the canvas, below the overlay panels (z-index 10). */
+#joystick-base {
+  position: absolute;
+  width: 96px;
+  height: 96px;
+  display: none;
+  pointer-events: none;
+  border: 2px solid rgba(220, 230, 240, 0.45);
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, rgba(190, 200, 210, 0.14), rgba(190, 200, 210, 0.10) 65%, rgba(140, 150, 160, 0.08));
+  box-shadow: inset 0 0 12px rgba(255, 255, 255, 0.12), inset 0 0 20px rgba(0, 0, 0, 0.35);
+  z-index: 5;
+}
+
+#joystick-base::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 72px;
+  height: 72px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+#joystick-stick {
+  position: absolute;
+  height: 6px;
+  display: none;
+  pointer-events: none;
+  border-radius: 3px;
+  background: linear-gradient(to bottom, rgba(30, 30, 35, 0.8), rgba(60, 60, 70, 0.6));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  transform-origin: left center;
+  z-index: 6;
+}
+
+#joystick-knob {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  display: none;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 220, 225, 0.9), rgba(255, 60, 60, 0.85) 45%, rgba(160, 20, 25, 0.85) 85%, rgba(110, 10, 15, 0.9));
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45), inset 0 2px 4px rgba(255, 255, 255, 0.35), inset 0 -3px 5px rgba(0, 0, 0, 0.35);
+  z-index: 7;
+}
+
+#joystick-knob::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 7px;
+  width: 14px;
+  height: 9px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+
+#joystick-knob.dim {
+  background: radial-gradient(circle at 35% 30%, rgba(210, 210, 215, 0.85), rgba(130, 130, 140, 0.8) 55%, rgba(85, 85, 95, 0.8));
+  opacity: 0.6;
+}
+
+/* Overlays */
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  background: rgba(5, 5, 12, 0.82);
+  border-radius: 8px;
+  padding: 20px;
+}
+
+.overlay-title {
+  margin: 0;
+  font-size: clamp(48px, 9vw, 72px);
+  letter-spacing: 6px;
+  text-transform: uppercase;
+  color: var(--accent);
+  text-shadow: 0 0 14px rgba(0, 229, 255, 0.8);
+}
+
+.overlay-subtitle {
+  margin: 0;
+  font-size: 22px;
+  color: var(--accent-2);
+  text-shadow: 0 0 8px rgba(255, 45, 120, 0.6);
+}
+
+/* Lift the (two-line) subtitle slightly so it reads higher between the
+   title and the button, measured from the center of its height. */
+#start-overlay .overlay-subtitle { transform: translateY(-8px); }
+
+
+.overlay-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.overlay-final {
+  margin: 0;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.overlay-final span {
+  color: var(--accent-2);
+  font-weight: bold;
+  text-shadow: 0 0 8px rgba(255, 45, 120, 0.6);
+}
+
+.overlay-btn {
+  font-family: inherit;
+  font-size: 24px;
+  font-weight: bold;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: #05050c;
+  background: var(--accent);
+  border: none;
+  border-radius: 6px;
+  padding: 10px 26px;
+  cursor: pointer;
+  box-shadow: 0 0 16px rgba(0, 229, 255, 0.6);
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.btn-hint {
+  font-size: 18px;
+  font-weight: normal;
+  letter-spacing: 1px;
+  text-transform: none;
+  color: rgba(5, 5, 12, 0.55);
+}
+
+.overlay-btn:hover {
+  transform: scale(1.05);
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.9);
+}
+
+.overlay-btn:active {
+  transform: scale(0.97);
+}
+
+/* Win overlay — a celebratory gold accent over the base overlay, kept in
+   the deep-sea palette (the crown's gold). */
+#win-overlay {
+  background: rgba(5, 5, 12, 0.88);
+}
+
+#win-overlay .overlay-title {
+  color: #ffd75e;
+  text-shadow: 0 0 18px rgba(255, 215, 94, 0.9), 0 0 32px rgba(0, 229, 255, 0.5);
+}
+
+#win-overlay .overlay-final span {
+  color: #ffd75e;
+  text-shadow: 0 0 8px rgba(255, 215, 94, 0.6);
+}
+
+#win-overlay .overlay-btn {
+  background: #ffd75e;
+  box-shadow: 0 0 16px rgba(255, 215, 94, 0.7);
+}
+
+#win-overlay .overlay-btn:hover {
+  box-shadow: 0 0 24px rgba(255, 215, 94, 1);
+}
+
+/* Hidden helper */
+.hidden {
+  display: none;
+}
+
+/* Responsive */
+@media (max-width: 480px) {
+  body { padding: 8px 0; }
+  .hud { gap: 8px; }
+  .stat { padding: 4px 6px; }
+  .stat-value {
+    font-size: 16px;
+  }
+}
