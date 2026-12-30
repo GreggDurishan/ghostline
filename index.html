@@ -126,7 +126,7 @@
             <summary>Player/Ghost Speed</summary>
             <div class="info-content">
               <p>Player base speed (tiles/s, medium & 80s): L1 <span id="ps-band-0"></span> · L2–4 <span id="ps-band-1"></span> · L5–20 <span id="ps-band-2"></span> · L21+ <span id="ps-band-3"></span>. Difficulty scaling: easy ×0.85, medium & 80s ×1.0, hard ×1.10.</p>
-              <p>Eating never changes speed — it causes a brief <strong>pause</strong>: 1 frame for a regular dot, 3 frames for a power pellet. While ghosts are frightened, the player speeds up: L1 90%, L2–4 95%, L5+ unchanged (see the frightened player-speed row below).</p>
+              <p>Eating never changes speed — it causes a brief <strong>pause</strong>: 1 frame for a regular dot, 3 frames for a power pellet. While ghosts are frightened, the player speeds up: L1 +12.5% above normal, L2–4 +5.6% above normal, L5+ unchanged (see the frightened player-speed row below).</p>
               <p>Ghost speeds (tiles/s, medium & 80s):</p>
               <table class="info-table">
                 <thead>
@@ -134,7 +134,7 @@
                 </thead>
                 <tbody id="ghost-speed-body"></tbody>
               </table>
-              <p>Player: a perpendicular turn is a 4-frame diagonal maneuver at <strong>double speed</strong> (1 px old + 1 px new per frame) — no slowdown, and reversal is instant from the current position. Ghost: turns only at tile centers — no corner-cutting, no 180° reversal.</p>
+              <p>Player: a perpendicular turn is a 3–4 frame diagonal maneuver at <strong>double speed</strong> (1 px old + 1 px new per frame) — no slowdown, and reversal is instant from the current position. Ghost: turns only at tile centers — no corner-cutting; reverses only at tile centers on frightened activation or scatter/chase change.</p>
               <div class="corner-row" id="corner-row"></div>
             </div>
           </details>
@@ -150,7 +150,7 @@
                 </thead>
                 <tbody id="schedule-body"></tbody>
               </table>
-              <p>S1–S4 are the scatter phase durations, C1–C3 the chase durations (seconds). The 3rd chase is a long fixed phase (1033 s on L1–4, 1037 s on L5+) and the 4th scatter is a brief 1/60 s reversal; after that the ghosts chase for the rest of the level.</p>
+              <p>S1–S4 are the scatter phase durations, C1–C3 the chase durations (seconds). The 3rd chase is a long fixed phase (20 s on L1, 1033 s on L2–4, 1037 s on L5+) and the 4th scatter is a brief 1/60 s reversal; after that the ghosts chase for the rest of the level.</p>
             </div>
           </details>
 
@@ -166,7 +166,7 @@
               </table>
               <p>At level start each waiting ghost has its own limit: the most-preferred ghost in the house (Coral, then Lumen, then Clove) counts dots toward its limit, and the next ghost's count starts from 0 once it exits. A limit of 0 means the ghost exits straight away — so from L3+ all three leave immediately. If no dots are eaten for 4 s (3 s on L5+), the most-preferred ghost in the house is forced out.</p>
               <p>After a death, the personal limits are replaced by a single shared dot counter: 7 dots releases Coral, 17 Lumen, 32 Clove — whichever of the three is still in the house.</p>
-              <p>An eaten ghost returns as eyes at 2× speed, respawns at its house slot, and exits immediately — not via the dot counter.</p>
+              <p>An eaten ghost returns as eyes at a constant 15 tiles/s, respawns at its house slot, and exits immediately — not via the dot counter.</p>
             </div>
           </details>
 
@@ -186,7 +186,7 @@
           <details class="info-section" open>
             <summary>Elroy speedup</summary>
             <div class="info-content">
-              <p>Angler only. The red ghost speeds up when the number of regular dots remaining falls to a threshold: the <strong>1st speedup</strong> brings it to the level's player speed, the <strong>2nd speedup</strong> brings it to 5 percentage points above the player's speed (85% L1 / 95% L2–4 / 105% L5+). Suspended after Angler's death until Clove leaves the house.</p>
+              <p>Angler only. The red ghost speeds up when the number of regular dots remaining falls to a threshold: the <strong>1st speedup</strong> brings it to the level's player speed, the <strong>2nd speedup</strong> brings it above the player's speed (7.97 tiles/s L1 / 8.81 L2–4 / 9.84 L5+). Suspended after Angler's death until Clove leaves the house.</p>
               <table class="info-table">
                 <thead>
                   <tr><th>Levels</th><th>1st speedup (dots left)</th><th>2nd speedup (dots left)</th></tr>

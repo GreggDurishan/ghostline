@@ -3,8 +3,8 @@
 // Player (Pac-Man) speed table, shared by SPEEDS.player and SPEEDS.chaserSU1
 // (Elroy's SU1 speed-up is defined as the level's player speed).
 const PLAYER_SPEEDS = [7.5, 8.4375, 9.375, 8.4375];
-// Player speed while ghosts are frightened: L1 90%, L2-4 95%, L5-20 100%,
-// L21+ normal (no change).
+// Player speed while ghosts are frightened: 8.4375 (L1), 8.90625 (L2-4),
+// 9.375 (L5-20), L21+ normal (no change).
 const PLAYER_FRIGHTENED_SPEEDS = [8.4375, 8.90625, 9.375, 8.4375];
 
 const CONFIG = {
@@ -53,8 +53,8 @@ const CONFIG = {
     // Eyes: constant 2 px/frame at 60 fps / 8 px per tile = 15 tiles/s,
     // level-independent (all bands).
     eyes:            [15, 15, 15, 15],
-    // Elroy speeds: SU1 = the level's player (Pac-Man) speed; SU2 = +5
-    // points above player speed (85% L1 / 95% L2-4 / 105% L5+).
+    // Elroy speeds: SU1 = the level's player (Pac-Man) speed; SU2 above
+    // player speed (7.96875 L1 / 8.8125 L2-4 / 9.84375 L5+).
     chaserSU1:       PLAYER_SPEEDS,
     chaserSU2:       [7.96875, 8.8125, 9.84375, 9.84375],
   },

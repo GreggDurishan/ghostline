@@ -110,8 +110,8 @@ empty, so the element form is unobserved; `resolveFruitSpawns` assumes
   parse order.
 - `floorTiles` — render-only list of every non-wall tile (floor/house/door),
   parse order — the `drawMaze` floor pass.
-- `playerStart` — `{x, y}` from the first two `P` tiles only, with a
-  single-`P` fallback (`(col + 0.5) * 8`).
+- `playerStart` — `{x, y}` from the first two `P` tiles only (every map
+  has exactly two `P` tiles), with a single-`P` fallback (`(col + 0.5) * 8`).
 - `ghostStarts`, `ghostHouse` — derived from the grid (see below).
 
 ## Passability

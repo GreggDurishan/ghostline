@@ -2,8 +2,8 @@
 //
 // The art below is static markup that mirrors the in-game canvas drawing:
 // the ghost pictures mirror drawGhost (js/render.js) and the fruit
-// pictures mirror drawFruit (js/render.js:384). The fruit rows' points and
-// level ranges are copied from CONFIG.FRUIT_TABLE (js/config.js:84) — a
+// pictures mirror drawFruit (js/render.js:1191). The fruit rows' points and
+// level ranges are copied from CONFIG.FRUIT_TABLE (js/config.js:120) — a
 // tiny accepted duplication, the same as the ghost rows already do.
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -12,7 +12,7 @@
   // Static ghost pictures (mirror drawGhost)
   $("ghost-list").innerHTML = `
     <div class="info-row">
-      <svg class="ghost-pic" width="48" height="56.16" viewBox="0 0 100 117" role="img" aria-label="Angler" style="flex:none">
+      <svg class="ghost-pic" width="48" height="59.52" viewBox="0 0 100 124" role="img" aria-label="Angler" style="flex:none">
         <path fill="#ff0000" d="M0 110 L0 30 L12 22 L10 10 L24 18 L38 10 Q50 0 62 10 L76 18 L90 10 L88 22 L100 30 L100 110 Q87.5 96.8 75 110 Q62.5 123.2 50 110 Q37.5 96.8 25 110 Q12.5 123.2 0 110 Z"/>
         <ellipse cx="32" cy="50" rx="11" ry="13" fill="#fff"/>
         <ellipse cx="68" cy="50" rx="11" ry="13" fill="#fff"/>
@@ -29,7 +29,7 @@
       </div>
     </div>
     <div class="info-row">
-      <svg class="ghost-pic" width="48" height="56.16" viewBox="0 0 100 117" role="img" aria-label="Coral" style="flex:none">
+      <svg class="ghost-pic" width="48" height="59.52" viewBox="0 0 100 124" role="img" aria-label="Coral" style="flex:none">
         <path fill="#ffb8ff" d="M0 110 L0 38.5 A50 35 0 0 1 100 38.5 L100 110 Q87.5 96.8 75 110 Q62.5 123.2 50 110 Q37.5 96.8 25 110 Q12.5 123.2 0 110 Z"/>
         <path d="M22 37 Q32 34 42 37" fill="none" stroke="#123" stroke-width="3" stroke-linecap="round"/>
         <path d="M58 37 Q68 34 78 37" fill="none" stroke="#123" stroke-width="3" stroke-linecap="round"/>
@@ -49,7 +49,7 @@
       </div>
     </div>
     <div class="info-row">
-      <svg class="ghost-pic" width="48" height="56.16" viewBox="0 0 100 117" role="img" aria-label="Lumen" style="flex:none">
+      <svg class="ghost-pic" width="48" height="59.52" viewBox="0 0 100 124" role="img" aria-label="Lumen" style="flex:none">
         <path fill="#00ffff" d="M0 110 L0 33 A36 36 0 0 1 50 13 A36 36 0 0 1 100 33 L100 110 Q87.5 96.8 75 110 Q62.5 123.2 50 110 Q37.5 96.8 25 110 Q12.5 123.2 0 110 Z"/>
         <ellipse cx="32" cy="52" rx="10" ry="10" fill="#fff"/>
         <line x1="22" y1="53" x2="42" y2="53" stroke="#123" stroke-width="3" stroke-linecap="round"/>
@@ -68,7 +68,7 @@
       </div>
     </div>
     <div class="info-row">
-      <svg class="ghost-pic" width="48" height="56.16" viewBox="0 0 100 117" role="img" aria-label="Clove" style="flex:none">
+      <svg class="ghost-pic" width="48" height="59.52" viewBox="0 0 100 124" role="img" aria-label="Clove" style="flex:none">
         <path fill="#ffb852" d="M0 110 L0 29.5 Q0 27.5 1.2 25.9 L18 2.75 Q20 0 22 0 L78 0 Q80 0 82 2.75 L98.8 25.9 Q100 27.5 100 29.5 L100 110 Q87.5 96.8 75 110 Q62.5 123.2 50 110 Q37.5 96.8 25 110 Q12.5 123.2 0 110 Z"/>
         <ellipse cx="32" cy="50" rx="12" ry="13" fill="#fff"/>
         <circle cx="32" cy="53" r="5" fill="#123"/>
@@ -88,13 +88,13 @@
 
   // Static movement corner diagrams
   $("corner-row").innerHTML = `
-    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Player movement: cuts the corner with a 4-frame double-speed diagonal; reversal is instant from the current position">
+    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Player movement: cuts the corner with a 3-4-frame double-speed diagonal; reversal is instant from the current position">
       <rect x="4" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="32" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <polyline points="4,18 40,18 46,24 46,60" fill="none" stroke="#00e5ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
-    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Ghost movement: turns only at tile centers, no 180-degree reversal">
+    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Ghost movement: turns only at tile centers; reverses only at tile centers on frightened activation or scatter/chase change">
       <rect x="4" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="32" width="28" height="28" fill="none" stroke="#2a2a45"/>
@@ -303,7 +303,8 @@
   CONFIG.SPEEDS.player.forEach((v, i) => set("ps-band-" + i, fmt(v)));
 
   // Frightened player-speed row, alongside the normal bands above.
-  const psFirstP = document.querySelector(".info-content p");
+  const psFirstP = [...document.querySelectorAll(".info-content p")].find(
+    (p) => p.textContent.includes("Player base speed"));
   if (psFirstP && CONFIG.SPEEDS.playerFrightened) {
     const frightenedP = document.createElement("p");
     frightenedP.textContent =
@@ -319,7 +320,8 @@
   const gsBody = $("ghost-speed-body");
   [["Normal", CONFIG.SPEEDS.ghostNormal],
    ["Frightened", CONFIG.SPEEDS.ghostFrightened],
-   ["Tunnel", CONFIG.SPEEDS.ghostTunnel]].forEach(([label, vals]) => {
+   ["Tunnel", CONFIG.SPEEDS.ghostTunnel],
+   ["Eyes", CONFIG.SPEEDS.eyes]].forEach(([label, vals]) => {
     const tr = document.createElement("tr");
     const td0 = document.createElement("td");
     td0.textContent = label;
@@ -395,7 +397,7 @@
     tr.appendChild(tdL);
     modeCycleForLevel(lv).forEach((ph, i) => {
       const td = document.createElement("td");
-      td.textContent = fmt(ph.dur);
+      td.textContent = ph.dur === 1 / 60 ? "1/60" : fmt(ph.dur);
       tr.appendChild(td);
     });
     scBody.appendChild(tr);
