@@ -716,21 +716,20 @@
     });
   }
 
-  // populate the song dropdown from the /music/ directory listing (.abc files)
+  // Populate the song dropdown from ../songs.json — a static manifest, because
+  // static hosts (e.g. .io / GitHub Pages) do not serve directory listings.
+  // Paths are relative so the demo works under any site prefix.
   function populateSongList() {
-    fetch('/music/').then(function (r) {
+    fetch('../songs.json', { cache: 'reload' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.text();
-    }).then(function (html) {
-      var doc = new DOMParser().parseFromString(html, 'text/html');
-      var links = doc.querySelectorAll('a');
+      return r.json();
+    }).then(function (names) {
+      if (!Array.isArray(names)) throw new Error('songs.json is not an array');
       var files = [];
-      for (var i = 0; i < links.length; i++) {
-        var href = links[i].getAttribute('href') || '';
-        var name = (links[i].textContent || '').trim();
-        var decoded = decodeURIComponent(href);
-        if (!/\.abc$/i.test(name) && !/\.abc$/i.test(decoded)) continue;
-        files.push({ value: '/music/' + decoded, label: (name || decoded).replace(/\.abc$/i, '') });
+      for (var i = 0; i < names.length; i++) {
+        var name = String(names[i] || '').trim();
+        if (!/\.abc$/i.test(name)) continue;
+        files.push({ value: '../' + name, label: name.replace(/\.abc$/i, '') });
       }
       files.sort(function (a, b) { return a.label.localeCompare(b.label); });
       fileSelect.innerHTML = '';
@@ -745,9 +744,15 @@
       custom.textContent = 'Load .abc file…';
       fileSelect.appendChild(custom);
       if (files.length) loadUrl(fileSelect.value);
-      else setStatus('No .abc files in /music/', true);
+      else setStatus('No .abc files listed in songs.json', true);
     }).catch(function (e) {
-      setStatus('Could not list /music/: ' + e.message, true);
+      // keep the manual file-load option available even if the manifest fails
+      fileSelect.innerHTML = '';
+      var custom = document.createElement('option');
+      custom.value = '__custom__';
+      custom.textContent = 'Load .abc file…';
+      fileSelect.appendChild(custom);
+      setStatus('Could not load songs.json: ' + e.message, true);
     });
   }
 
