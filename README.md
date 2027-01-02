@@ -38,7 +38,7 @@ The classic 80s layout, plus generated easy, medium, and hard maps:
 | `maps/` | Map JSON: `80s`, `easy`, `medium`, `hard`, `ghosthouse` |
 | `bibles/` | `gamebible` — canonical record of Ghostline as it behaves; `pacbible` — reference record of the original 1980 game |
 | `mapgen/` | Map generator (`mapgen.js`, `rules-check.js`, `gen-batch.js`) |
-| `music/` | [Gasper Nali - Abale Ndikuwuzeni.abc](music/Gasper%20Nali%20-%20Abale%20Ndikuwuzeni.abc) and its [demo player](music/demo/index.html) |
+| `music/` | [Gasper Nali - Abale Ndikuwuzeni.abc](music/Gasper%20Nali%20-%20Abale%20Ndikuwuzeni.abc) and its [demo player](https://greggdurishan.github.io/ghostline/music/demo/) |
 | `screenshots/` | Screenshots used in this README |
 
 ## Credit
