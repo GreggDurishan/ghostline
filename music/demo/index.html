@@ -662,6 +662,34 @@
     }
   }
 
+  // Arm (or re-arm) the end-of-pass timer from the current pass's anchor.
+  // Called by scheduleAll and by the Loop toggle, so toggling Loop mid-play
+  // takes effect on the current pass instead of only on the next Play press.
+  function armEndTimer() {
+    clearTimeout(endTimer);
+    if (loopEl.checked && loopLenSec > 0) {
+      // absolute time of the grid point: song second loopLenSec of this iteration
+      var restartAt = loopAnchor + loopLenSec * playScale;
+      // Fire 0.2 s early so the new pass's initial 0.5 s lookahead window is
+      // already scheduled before the grid point. Safe only because the old
+      // pass's schedTick stops at passEnd (= restartAt); without that cap
+      // the old lookahead would already have scheduled the first ~0.3 s
+      // of the next pass.
+      var lead = Math.max(0, (restartAt - ctx.currentTime - 0.2) * 1000);
+      endTimer = setTimeout(function () {
+        seekPos = 0;
+        scheduleAll(true); // beat-grid restart
+      }, lead);
+    } else {
+      // stop-mode waits for the tail to ring out
+      endTimer = setTimeout(function () {
+        seekPos = 0;
+        stopPlaying(true);
+        setStatus('Finished — press Play to restart.');
+      }, Math.max(0, (totalSec - currentSongPos()) * playScale * 1000) + 400);
+    }
+  }
+
   function scheduleAll(loopRestart) {
     clearTimeout(endTimer);
     clearInterval(progressTimer);
@@ -760,28 +788,7 @@
     updateProgress();
 
     // re-enable the UI when the song runs out — or loop it on the beat grid
-    clearTimeout(endTimer);
-    if (loopEl.checked) {
-      // absolute time of the grid point: song second loopLenSec of this iteration
-      var restartAt = loopAnchor + loopLenSec * scale;
-      // Fire 0.2 s early so the new pass's initial 0.5 s lookahead window is
-      // already scheduled before the grid point. Safe only because the old
-      // pass's schedTick stops at passEnd (= restartAt); without that cap
-      // the old lookahead would already have scheduled the first ~0.3 s
-      // of the next pass.
-      var lead = Math.max(0, (restartAt - ctx.currentTime - 0.2) * 1000);
-      endTimer = setTimeout(function () {
-        seekPos = 0;
-        scheduleAll(true); // beat-grid restart
-      }, lead);
-    } else {
-      // stop-mode waits for the tail to ring out
-      endTimer = setTimeout(function () {
-        seekPos = 0;
-        stopPlaying(true);
-        setStatus('Finished — press Play to restart.');
-      }, (totalSec - fromSec) * scale * 1000 + 400);
-    }
+    armEndTimer();
   }
 
   function stopPlaying(updateUi) {
@@ -837,6 +844,12 @@
 
   volumeEl.addEventListener('input', function () {
     if (bus) bus.gain.value = volumeEl.value / 100 * 0.8;
+  });
+
+  loopEl.addEventListener('change', function () {
+    // Toggling Loop mid-play must re-arm the end timer for the current pass;
+    // without this, only the timer armed at Play time applies.
+    if (playing) armEndTimer();
   });
 
   progressEl.addEventListener('input', function () {
