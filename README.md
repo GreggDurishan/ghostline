@@ -4,17 +4,17 @@ A Mobile-ready HTML/JS attempt to accurately recreate Pac-Man gameplay — movem
 
 **Live demo:** [greggdurishan.github.io/ghostline/](https://greggdurishan.github.io/ghostline/)
 
-[![Ghostline title screen](screenshots/titleScreen.jpg)](screenshots/titleScreen.jpg)
+<p>
+<a href="screenshots/titleScreen.jpg"><img src="screenshots/titleScreen.jpg" alt="Ghostline title screen" width="240"></a>
+<a href="screenshots/infoScreen.jpg"><img src="screenshots/infoScreen.jpg" alt="Info panel — player/ghost speed and scatter/chase" width="240"></a>
+<a href="screenshots/pathingInfo.jpg"><img src="screenshots/pathingInfo.jpg" alt="Ghost pathing diagram" width="240"></a>
+</p>
 
-[![Info panel — player/ghost speed and scatter/chase](screenshots/infoScreen.jpg)](screenshots/infoScreen.jpg)
-
-[![Ghost pathing diagram](screenshots/pathingInfo.jpg)](screenshots/pathingInfo.jpg)
-
-[![Easy Map](screenshots/easyMap.jpg)](screenshots/easyMap.jpg)
-
-[![Medium Map](screenshots/mediumMap.jpg)](screenshots/mediumMap.jpg)
-
-[![Hard Map End-Bug](screenshots/hardMap.jpg)](screenshots/hardMap.jpg)
+<p>
+<a href="screenshots/easyMap.jpg"><img src="screenshots/easyMap.jpg" alt="Easy Map" width="240"></a>
+<a href="screenshots/mediumMap.jpg"><img src="screenshots/mediumMap.jpg" alt="Medium Map" width="240"></a>
+<a href="screenshots/hardMap.jpg"><img src="screenshots/hardMap.jpg" alt="Hard Map End-Bug" width="240"></a>
+</p>
 
 ## How to play
 
