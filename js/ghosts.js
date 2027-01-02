@@ -20,16 +20,13 @@ const DIRS = [
 ];
 
 // Fixed fallback order for frightened direction choice: UP, LEFT, DOWN,
-// RIGHT (tried after the PRNG pick fails, in pickGhostDir()).
-const FRIGHTENED_FALLBACK = [
-  { dr: -1, dc: 0 }, // up
-  { dr: 0, dc: -1 }, // left
-  { dr: 1, dc: 0 },  // down
-  { dr: 0, dc: 1 },  // right
-];
+// RIGHT (tried after the PRNG pick fails, in pickGhostDir()). Derived from
+// DIRS (up, down, left, right) to avoid a second literal direction set.
+const FRIGHTENED_FALLBACK = [DIRS[0], DIRS[2], DIRS[1], DIRS[3]];
 
 // Speed for a ghost, resolving state precedence:
-//   eyes (constant 15 tiles/s) > tunnel > frightened > chaser speed-up > normal.
+//   eyes (constant 15 tiles/s) > sliding (normal) > tunnel > frightened >
+//   chaser speed-up > normal.
 function getGhostSpeed(g) {
   if (g.state === "eyes") return scaledSpeed("eyes");
   if (g.sliding) return scaledSpeed("ghostNormal"); // slide at normal speed
@@ -57,34 +54,35 @@ function setGhostState(g, state) {
   g.frightened = state === "frightened";
 }
 
-// Spawn all four ghosts at their house slots: id 1 outside above the door
-// (free immediately), ids 2-4 inside the house waiting on the exit timer.
+// Spawn all four ghosts at their house slots (ghostHouse.starts): id 1 outside above the door
+// (free immediately), ids 2-4 inside the house waiting on the dot-counter
+// release system.
 // Called at level start and after player death — the exit schedule
 // restarts each time.
 function spawnGhosts() {
   seedFrightenedPrng(); // re-seed the frightened PRNG (level start / death)
-  const ghosts = ghostStarts.map((s) => {
-    const start = ghostHouse.starts[s.id]; // fractional { x, y } tile position
-    const inHouse = s.id !== "1";
+  const ghosts = ghostStarts.map((id) => {
+    const start = ghostHouse.starts[id]; // fractional { x, y } tile position
+    const inHouse = id !== "1";
     return {
       type: "ghost",
-      id: s.id,
-      name: GHOST_NAMES[s.id], // 'Angler' | 'Coral' | 'Lumen' | 'Clove'
+      id,
+      name: GHOST_NAMES[id], // 'Angler' | 'Coral' | 'Lumen' | 'Clove'
       dir: { dr: 0, dc: -1 }, // committed movement direction (all spawn facing left)
       x: start.x,             // native px (integer)
       y: start.y,             // native px (integer)
       accX: 0,                // fractional sub-pixel accumulator
       accY: 0,                // fractional sub-pixel accumulator
-      color: GHOST_COLORS[+s.id - 1],
+      color: GHOST_COLORS[+id - 1],
       state: "normal",       // 'normal' | 'frightened' | 'eyes'
       frightened: false,     // set by power-pellet logic
       inHouse,               // true while in the house (waiting or exiting)
       awaitingRelease: inHouse, // ids 2-4 wait for the dot-counter / no-dot release
-      exitTimer: 0,          // ids 2-4 exit when released
       pendingReverse: false,     // B6 (G20): staggered mode-change reversal (obeyed on next tile)
+      pendingDir: null,          // look-ahead decision for the next tile (decided on tile entry, applied on arrival)
       speedUp: 0,            // chaser (id "1") speed-up state: 0 / 1 / 2
       sliding: false,        // true while sliding away from a wrap edge (no steering)
-      scatterCorner: scatterCorners[s.id], // { row, col } scatter-mode target
+      scatterCorner: scatterCorners[id], // { row, col } scatter-mode target
     };
   });
   game.entities = [player, ...ghosts];
@@ -105,10 +103,11 @@ function ghostCenterTile(g) {
 // in-grid tile before computing x/y.
 function teleportGhostToCorner(g) {
   const t = scatterCorners[g.id] || { row: 0, col: 0 };
-  const row = Math.min(Math.max(t.row, 0), CONFIG.GRID_ROWS - 1);
-  const col = Math.min(Math.max(t.col, 0), CONFIG.GRID_COLS - 1);
+  const row = Math.min(Math.max(t.row, 0), view.GRID_ROWS - 1);
+  const col = Math.min(Math.max(t.col, 0), view.GRID_COLS - 1);
   g.dir = { dr: 0, dc: 0 };
   g.sliding = false;
+  g.pendingDir = null;
   g.x = col * CONFIG.NATIVE_TILE + CONFIG.NATIVE_TILE / 2;
   g.y = row * CONFIG.NATIVE_TILE + CONFIG.NATIVE_TILE / 2;
   g.accX = 0;
@@ -202,16 +201,20 @@ function seedFrightenedPrng() {
   frightenedRand = mulberry32(FRIGHTENED_PRNG_SEED);
 }
 
-// Pick an open (non-wall) direction from the tile the ghost is on,
-// excluding the 180-degree reversal of its current direction. Ghosts may
-// enter house tiles (interior + door) — the player may not.
-// While frightened, the ghost picks a random open direction (random turns
-// at every intersection). Otherwise it picks the direction that minimizes
-// distance to its target tile (scatter corner or chase target).
-function pickGhostDir(g) {
+// Pick an open direction from a given tile, excluding the 180-degree
+// reversal of the ghost's current direction. "Open" means `isFloor` or a
+// tunnel exit only — house interior/door tiles are not options, so a free
+// ghost never re-enters the house here (eyes use the BFS path instead).
+// While frightened,
+// the ghost picks a random open direction (random turns at every
+// intersection). Otherwise it picks the direction that minimizes distance
+// to its target tile (scatter corner or chase target). `testOffset` is the
+// distance from the examined tile to the test tile in each exit direction:
+// 2 for the at-tile pick (pickGhostDir), 1 for the look-ahead decision
+// (decideGhostDirAhead, test tile one beyond the next tile).
+// The red-zone UP ban is evaluated at the examined tile.
+function pickGhostDirAtTile(g, row, col, testOffset) {
   const reverse = { dr: -g.dir.dr, dc: -g.dir.dc };
-  const row = tileOfY(g.y);
-  const col = tileOfX(g.x);
   const options = DIRS.filter(
     (d) =>
       (isFloor(row + d.dr, col + d.dc) ||
@@ -243,16 +246,16 @@ function pickGhostDir(g) {
   }
 
   const target = ghostTargetTile(g);
-  // Score each exit by the test tile ONE TILE BEYOND the intersection
-  // (row + 2*dr, col + 2*dc), not the neighbouring tile.
+  // Score each exit by the test tile `testOffset` tiles beyond the
+  // examined tile (row + testOffset*dr, col + testOffset*dc).
   let best = options[0];
   let bestDist = euclideanTileDistance(
-    { row: row + 2 * best.dr, col: col + 2 * best.dc },
+    { row: row + testOffset * best.dr, col: col + testOffset * best.dc },
     target
   );
   for (let i = 1; i < options.length; i++) {
     const dist = euclideanTileDistance(
-      { row: row + 2 * options[i].dr, col: col + 2 * options[i].dc },
+      { row: row + testOffset * options[i].dr, col: col + testOffset * options[i].dc },
       target
     );
     // Pick the strictly closer option; on an equal distance, break the
@@ -266,6 +269,41 @@ function pickGhostDir(g) {
     }
   }
   return { dr: best.dr, dc: best.dc };
+}
+
+// At-tile pick: exits from the tile the ghost is currently on, test tile
+// two tiles beyond it. Used only for stopped ghosts and the house-exit
+// fallback (updateGhost); normal free-ghost steering uses the look-ahead
+// decision below.
+function pickGhostDir(g) {
+  return pickGhostDirAtTile(g, tileOfY(g.y), tileOfX(g.x), 2);
+}
+
+// Look-ahead decision (dossier): on entering a tile, look ahead to the
+// next tile along the current direction and decide which way to go when
+// the ghost arrives there. Examines the next tile's exits (walls and the
+// reverse discarded, red-zone UP ban at the next tile), scores the test
+// tile ONE TILE BEYOND the next tile in each exit direction, and returns
+// the chosen direction — or null when the next tile is off-grid (wrap)
+// or a wall (sliding), in which case the decision is deferred to the
+// wrapped / floor tile. Target and frightened state are sampled now, at
+// decision time. The caller stores the result in g.pendingDir and applies
+// it on arrival at the next tile.
+function decideGhostDirAhead(g) {
+  const row = tileOfY(g.y);
+  const col = tileOfX(g.x);
+  const nextRow = row + g.dir.dr;
+  const nextCol = col + g.dir.dc;
+  if (
+    nextRow < 0 || nextRow >= view.GRID_ROWS ||
+    nextCol < 0 || nextCol >= view.GRID_COLS
+  ) {
+    return null;
+  }
+  if (!isGhostFloor(nextRow, nextCol) && !isTunnelExit(nextRow, nextCol)) {
+    return null;
+  }
+  return pickGhostDirAtTile(g, nextRow, nextCol, 1);
 }
 
 // The most-preferred ghost still waiting in the house for a dot-counter /
@@ -282,7 +320,6 @@ function houseGhostToRelease() {
 // on the next step.
 function releaseHouseGhost(g) {
   g.awaitingRelease = false;
-  g.exitTimer = 0;
 }
 
 // The per-level personal dot limit for a house ghost (dossier §5).
@@ -333,7 +370,13 @@ function updateHouseRelease(step) {
     game.level >= 5 ? CONFIG.HOUSE_NO_DOT_TIME_L5 : CONFIG.HOUSE_NO_DOT_TIME;
   if (noDotTimer >= noDotLimit) {
     const g = houseGhostToRelease();
-    if (g) releaseHouseGhost(g);
+    if (g) {
+      releaseHouseGhost(g);
+      // Personal mode only: the next ghost's dot count starts from 0,
+      // as on a dot-counter release. Global mode keeps counting
+      // toward the next threshold (17 / 32).
+      if (houseReleaseMode === "personal") houseDotCounter = 0;
+    }
     noDotTimer = 0;
   }
 }
@@ -380,12 +423,7 @@ function updateGhost(g, step) {
       // (updateHouseRelease clears awaitingRelease to let the exit start).
       return;
     }
-    g.exitTimer -= step;
-    if (g.exitTimer > 0) {
-      return;
-    }
-    g.exitTimer = 0;
-    g.dir = houseExitDir(g); // to the door column, then up through the door
+    g.dir = houseExitDir(g); // released: head to the door column, then up through the door
   }
 
   const speed = getGhostSpeed(g);
@@ -428,8 +466,10 @@ function updateGhost(g, step) {
     if (g.sliding) {
       // Slide: keep the current direction, no re-pick — until a
       // non-wall tile is reached.
+      g.pendingDir = null; // discard any stale look-ahead decision
       if (isGhostFloor(tileOfY(g.y), tileOfX(g.x))) g.sliding = false;
     } else if (g.inHouse) {
+      g.pendingDir = null; // house exit path decides at-tile, not look-ahead
       if (isHouseTile(tileOfY(g.y), tileOfX(g.x)) ||
           grid[tileOfY(g.y)][tileOfX(g.x)] === "door") {
         // Still on a house or door tile: route to the door column, then
@@ -455,16 +495,30 @@ function updateGhost(g, step) {
         }
       }
     } else {
-      // Commit to a new direction per its behavior.
+      // Look-ahead steering: the decision for this tile was made when the
+      // ghost entered the previous tile (decideGhostDirAhead), sampled
+      // then; apply it now, then decide ahead for the next tile along the
+      // (possibly new) direction.
       if (g.pendingReverse) {
         // B6 (G20): staggered mode-change reversal — the ghost obeys the
         // 180-degree reversal now that it has entered this tile, heading
         // straight back the way it came (the tile behind is always open,
-        // since the ghost just came from it).
+        // since the ghost just came from it). Any pending look-ahead
+        // decision is discarded.
         g.dir = { dr: -g.dir.dr, dc: -g.dir.dc };
         g.pendingReverse = false;
+        g.pendingDir = decideGhostDirAhead(g);
+      } else if (g.pendingDir !== null) {
+        const decided = g.pendingDir;
+        g.pendingDir = null;
+        g.dir = decided;
+        if (g.dir.dr !== 0 || g.dir.dc !== 0) {
+          g.pendingDir = decideGhostDirAhead(g);
+        }
       } else {
-        g.dir = pickGhostDir(g);
+        // No pending decision (start, house exit, or sliding): decide
+        // ahead for the next tile along the current direction.
+        g.pendingDir = decideGhostDirAhead(g);
       }
     }
     if (g.dir.dr === 0 && g.dir.dc === 0) {
@@ -573,8 +627,8 @@ function updateEyes(g, step) {
 // this at every tile center is trivially cheap.
 function bfsFirstStep(sr, sc, tr, tc) {
   if (sr === tr && sc === tc) return null;
-  const R = CONFIG.GRID_ROWS;
-  const C = CONFIG.GRID_COLS;
+  const R = view.GRID_ROWS;
+  const C = view.GRID_COLS;
   const start = sr * C + sc;
   const target = tr * C + tc;
   const prev = new Map([[start, -1]]);
@@ -670,7 +724,7 @@ function pickEyesDir(g) {
 // the house, and exits at once on the next step (walks out through the
 // door) — NOT re-queued for the dot counter / no-dot timer, which apply
 // only at level start and after a death, like the original. Angler (id 1)
-// respawns at Coral's slot; ids 2-4 at their own starts.
+// respawns at Coral's slot; ids 2-4 at their own slots.
 function ghostEyesArrived(g) {
   audioStopSiren();
   // The eyes already walked here: the position is correct, no reassignment.
@@ -684,7 +738,7 @@ function ghostEyesArrived(g) {
   // like the original's eaten ghosts.
   g.awaitingRelease = false;
   g.pendingReverse = false;     // B6 (G20): no stale reversal into the new life
-  g.exitTimer = 0;
+  g.pendingDir = null;         // no stale look-ahead decision into the new life
 }
 
 
@@ -697,8 +751,9 @@ function frightenedDuration(level) {
 }
 
 // Power pellet: frighten every ghost (except eyes) and start the frightened
-// timer. When the level's duration is 0, the pellet instantly reverses
-// every non-eyes ghost 180 degrees with no frightened state.
+// timer. When the level's duration is 0, there is no frightened state, but
+// the reversal is still staggered via pendingReverse (obeyed on next tile
+// entry, like the dur > 0 path), not an immediate flip.
 function activateFrightened() {
   ghostChain = 0;
   const dur = frightenedDuration(game.level);
@@ -709,8 +764,9 @@ function activateFrightened() {
     frightenedTimer = 0;
     for (const g of ghosts) {
       setGhostState(g, "normal");
-      if (g.dir.dr !== 0 || g.dir.dc !== 0) {
-        g.dir = { dr: -g.dir.dr, dc: -g.dir.dc };
+      if (!g.inHouse && (g.dir.dr !== 0 || g.dir.dc !== 0)) {
+        g.pendingReverse = true;
+        g.pendingDir = null; // forced reversal discards the pending decision
       }
     }
     return;
@@ -730,6 +786,7 @@ function activateFrightened() {
       (g.dir.dr !== 0 || g.dir.dc !== 0)
     ) {
       g.pendingReverse = true;
+      g.pendingDir = null; // forced reversal discards the pending decision
     }
   }
 }

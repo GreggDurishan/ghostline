@@ -19,11 +19,11 @@ function tileOfY(y) {
 // are non-square. Render-only: game logic runs in native coords. CROP = 4px (was 8px): the ~3.7% zoom-out lets the outer
 // wall's 4px solid body fit without clipping (see unit-C report).
 function scaleX() {
-  return canvas.width / (CONFIG.GRID_COLS * CONFIG.NATIVE_TILE - 2 * CONFIG.CROP);
+  return canvas.width / (view.GRID_COLS * CONFIG.NATIVE_TILE - 2 * CONFIG.CROP);
 }
 
 function scaleY() {
-  return canvas.height / (CONFIG.GRID_ROWS * CONFIG.NATIVE_TILE - 2 * CONFIG.CROP);
+  return canvas.height / (view.GRID_ROWS * CONFIG.NATIVE_TILE - 2 * CONFIG.CROP);
 }
 
 // Native-pixel -> canvas-pixel conversion (applies the CROP-px crop).

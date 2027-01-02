@@ -71,6 +71,6 @@ player eat them for a chained score. Clearing every pellet advances the level.
 | `main.js` | Game loop, scatter/chase mode cycle, pause/resume, `update()` ordering, `init()` |
 | `render.js` | All drawing: maze, entities, overlays, popups, HUD |
 | `input-ui.js` | Keyboard handling, held keys + input buffer, UI controls, querystring sync |
-| `info-panel.js` | Right-column info panel: static SVG ghost/fruit art and movement diagrams; live `CONFIG` tables (speeds, scores, frightened durations, Elroy, house dot limits, scatter/chase schedule via `modeCycleForLevel`) |
+| `info-panel.js` | Right-column info panel: static SVG ghost/fruit art and movement diagrams; live `CONFIG` tables (speeds, scores, frightened durations, Elroy, house dot limits, scatter/chase schedule via `cycleForLevel`) |
 | `god-faces.js` | Embedded god face path data (`GOD_FACES`) for the godMode player sprite |
 | `audio.js` | Sound: shared `AudioContext`, Music/SFX buses, SFX one-shots/loops, looping ABC music bed, persisted audio settings |

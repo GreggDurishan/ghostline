@@ -56,7 +56,8 @@ one-shot extra life.
 - Power pellets do **not** count toward `dotsEaten` (the fruit-spawn and house
   release dot counts).
 - `checkLevelClear()` runs on every `checkPellets()` invocation (not only
-  after eating) and tests whether all pellets are gone.
+  after eating) and tests whether all pellets are gone. It returns
+  immediately unless `game.state === "playing"`.
 - The eating **pauses** (1 frame dot / 3 frames power) are movement pauses on
   the player, set in `updatePlayer` — see `game-movement.md`.
 
@@ -65,10 +66,15 @@ one-shot extra life.
 - **Spawn**: twice per level, when exactly **70** and **170** dots have been
   eaten (`CONFIG.FRUIT_SPAWN_DOTS`, `config.js`; `checkPellets`,
   `rules.js`). `spawnFruit()` (`rules.js`) places the level's fruit
-  on the next tile of the map's `fruit_spawns` list, cycled (spawn 1 → tile 0,
-  spawn 2 → tile 1, …); the default spawn is centered at
-`defaultFruitSpawn.col * NATIVE_TILE` (not the tile center). Zero tiles
-in the list means no fruit.
+  on the next tile of the `fruitSpawns` list, cycled (spawn 1 → tile 0,
+  spawn 2 → tile 1, …). `fruitSpawns` always includes
+  `defaultFruitSpawn` first (prepended in `applyMapData`, `maps.js`),
+  followed by any map `notes.fruit_spawns` tiles — so fruit always
+  spawns, even when the map lists no extra tiles; the length-0 guard
+  in `spawnFruit` is defensive only. If a fruit is still visible when
+  the second spawn fires, `spawnFruit` returns without replacing it or
+  advancing the spawn cycle. The default spawn is centered at
+`defaultFruitSpawn.col * NATIVE_TILE` (not the tile center).
 - **Fruit by level** (`CONFIG.FRUIT_TABLE`, `config.js`):
   jellyfish 100 (L1), seashell 300 (L2), starfish 500 (L3–4), urchin 700
   (L5–6), conch 1000 (L7–8), pearl 2000 (L9–10), trident 3000 (L11–12),
@@ -83,21 +89,26 @@ in the list means no fruit.
   `config.js`; no simulation pause).
 - **Cleared** on level start, death, restart, reset, and end bug
   (`clearFruit`, `rules.js`) — fruit never carries across a level or death.
+  `clearFruit` nulls only the fruit; the spawn index (`fruitSpawnIndex`)
+  resets only on level/restart (`updateLevelCleared`, `resetGameState`,
+  `rules.js`), so a death preserves the spawn cycle.
 
 ## Level clear & progression
 
 - `checkLevelClear()` (`rules.js`): when `pellets.size === 0 &&
-  powerPellets.size === 0`, +500. If `game.level + 1 >= CONFIG.KILL_SCREEN_LEVEL`
-  (clearing level 255 only; level 256 is never played), no flash and no
-  `levelCleared` pause: `loadLevel(256)`, sync level controls,
-  `startEndBug()` directly, plus music/loop stops and clearing of
-  `levelClearFlash`/`levelClearTimer`. Otherwise state → `levelCleared`,
+  powerPellets.size === 0`, +500 — including clearing level 255.
+  If `game.level + 1 >= CONFIG.KILL_SCREEN_LEVEL`
+  (clearing level 255 only; level 256 is never played), no flash, no
+  `levelCleared` pause, and **no fanfare**: `enterEndBug()` clears
+  `levelClearFlash`/`levelClearTimer`, `loadLevel(256)`, syncs level
+  controls, then `startEndBug()` (audio stopped there, not by this branch).
+  Otherwise state → `levelCleared`,
   `levelClearTimer = 2 s`, a render-only full-canvas flash is stamped,
   and music pauses with a chord fanfare.
 - `updateLevelCleared(step)` (`rules.js`): counts down the 2 s, stops all
-  loops and resumes music, then `loadLevel(nextLevel)` (the 256 branch
-  above is retained only as a guard if `levelCleared` is somehow entered
-  on the last level).
+  loops, then `loadLevel(nextLevel)`, then resumes music (the 256 branch
+  calls `enterEndBug()` instead — no loop stop or music resume; retained
+  only as a guard if `levelCleared` is somehow entered on the last level).
   - otherwise → `loadLevel(nextLevel)`, reset `frightenedTimer`, `ghostChain`,
     `dotsEaten`, `elroySuspended`, house release to "personal", clear fruit,
     `startModeCycle()` (every level starts in scatter), `spawnPlayer()`,
@@ -124,16 +135,18 @@ in the list means no fruit.
   `readyTimer = 2 s`, music resume.
 - **Collisions** (`checkCollisions`, `rules.js`): same-tile center test
   (`entitiesCollide`), eyes harmless, one eat per frame, `ghostEatPause =
-  CONFIG.GHOST_EATEN_PAUSE` (1 s); under god mode the loop continues so a
-  frightened eat can still occur in the same frame.
+  CONFIG.GHOST_EATEN_PAUSE` (1 s); two passes — first eat a frightened
+  ghost, then judge lethal hits, so an eatable ghost is eaten before a
+  lethal collision on the same tile. Under god mode the lethal pass is
+  skipped.
 - **No post-death invulnerability** — the respawning player is vulnerable
   immediately.
 - **God mode** (`godMode`, `state.js`): lethal non-frightened ghost hits are
   skipped in `checkCollisions` (`rules.js`); frightened-ghost eating and
   chain scoring are unaffected. It persists across level clears and
-  across page refreshes (restored from localStorage on init); it is
-  reset to off by `resetGameState()` on restart or map-mode/level
-  change.
+  across page refreshes (restored from localStorage on init) and
+  across restart or map-mode/level change; it changes only when
+  toggled.
 
 ## Game over
 
@@ -162,7 +175,7 @@ Reached only from the last-life death (after the full death animation).
 
 - `resetGameState()` (`rules.js`): the shared reset core — score 0,
   lives = `livesForMapMode(mapMode)`, clear all timers/counters,
-  `godMode = false`, `elroySuspended = false`,
+  `elroySuspended = false`,
   `resetHouseRelease("personal")`, `clearFruit()`, `deathMouth`/
   `deathFacing` reset, re-arm `nextLifeAt` to 10,000, clear render-only
   anim state, `startModeCycle()`, `spawnPlayer()`, `spawnGhosts()`,
@@ -188,3 +201,14 @@ Reached only from the last-life death (after the full death animation).
   original's level structure.
 - **Level-clear bonus** of 500 and the 2 s level-clear pause are GHOSTLINE's
   own. See `pacbible.md`.
+- **Collision precedence**: a frightened-ghost eat is judged before a
+  lethal hit on the same tile (two passes in `checkCollisions`,
+  `rules.js`). Flagged as a divergence only for want of information:
+  the original precedence is unknown (the pacbible does not record it),
+  not proven different.
+- **Multiple fruit-spawn tiles**: fruit cycles through the default spawn
+  plus any map `notes.fruit_spawns` tiles (`applyMapData`, `maps.js`);
+  the original has a single below-pen spawn location.
+- **Extra life is one-shot**: only the first 10,000-point crossing grants
+  a life (`addScore`, `rules.js`); the original offers configurable
+  thresholds (10,000 / 15,000 / 20,000 / none).

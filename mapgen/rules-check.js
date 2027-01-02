@@ -1,32 +1,34 @@
-// Check fresh map sets against the agreed rules (RESUME.md): R1-R13 hard
-// gates, R14 reported as stats only. Also reports min/avg/max tunnel counts
-// per axis (U/D = vertical paired top+bottom gaps, L/R = horizontal paired
-// left+right gaps) as the completion-authorization stats.
+// Check fresh map sets against the agreed rules (RESUME.md): R1-R6, R8-R12
+// hard gates; R7/R13 suspended (stats only), R14 reported as stats only.
+// Also reports min/avg/max tunnel counts per axis (U/D = vertical paired
+// top+bottom gaps, L/R = horizontal paired left+right gaps) as the
+// completion-authorization stats.
 // Usage: node rules-check.js <file.json> [file2.json ...]
 const fs = require('fs');
 const path = require('path');
-const dir = __dirname;
 // ROWS/COLS are derived per file from the first map's grid (see checkFile);
 // R10 cap is re-derived there as ceil(min(ROWS, COLS) / 3), which is 10 at
 // the 31x28 reference (calibrated to the 80s map's longest turnless run).
-// Wallgroup budget: 32, measured max interior component across 60 d4a20bb
-// finals (archive/scratch/measure-wallgroup.js). Report only, not a gate.
+// Wallgroup budget: 32, measured max interior component across 60 finals.
+// Report only, not a gate.
 const WALLGROUP_BUDGET = 32;
 const isWalk = t => t === '.' || t === 'o' || t === ' ';
 const isWall = t => t === '#';
 // R12/R13 walkable set: player-walkable includes the player-start pair 'P'
-// (same semantics as the 80s calibration, archive/scratch/easy2-pathing.js).
+// (same semantics as the 80s calibration).
 const isWalkP = t => t === '.' || t === 'o' || t === ' ' || t === 'P';
 // R13 TEMPORARILY SUSPENDED (2026-12-25): the deg-3/deg-2 gate is disabled;
 // degree shares are still reported as stats. Re-implement later or fix in the
-// display logic. Calibration: 80s 9.5% deg-3; cap was 14.5% (deg-2 floor 85%).
+// display logic. Calibration: 80s measured 8.1% deg-3 (d2 89.6%, d4 2.2%);
+// cap was 14.5% (deg-2 floor 85%).
 // No deg-4 cap: 4-way tiles are sparing by construction in a 1-wide lattice
 // (deg-2 >= 85% caps junction density).
 const R13_SUSPENDED = true;
 const R13_DEG3_MAX = 14.5, R13_DEG2_MIN = 85;
-// R7 TEMPORARILY SUSPENDED (2026-12-25): tunnel pairing, the 2-per-axis cap,
-// and the mouth-flank check are disabled as gates; tunnel counts are still
-// reported as stats. Re-implement later or fix in the generator.
+// R7 TEMPORARILY SUSPENDED (2026-12-25): the 2-per-axis cap and the
+// mouth-flank check are disabled as gates; tunnel counts are still reported
+// as stats. Pairing is still gated by R11 below (top/bottom same col,
+// left/right same row). Re-implement later or fix in the generator.
 const R7_SUSPENDED = true;
 // R14 bar-length budgets per tier (proposals pending review; stats only).
 // Bar length = tiles along the bar axis (a 2x6 bar has length 6).
@@ -108,7 +110,7 @@ function hist(a) {
 }
 
 function checkFile(file) {
-    const full = path.isAbsolute(file) ? file : path.join(dir, file);
+    const full = path.resolve(file);
     const maps = JSON.parse(fs.readFileSync(full, 'utf8'));
     const report = { file, perMap: [], totals: {} };
     report.r14 = { interior: 0, sizes: {}, decomposable: 0, pass: { easy: 0, medium: 0, hard: 0 } };
@@ -129,11 +131,20 @@ function checkFile(file) {
         ruleFails[rule] = (ruleFails[rule] || 0) + 1;
         report.perMap.push({ id, rule, msg });
     };
+    if (!Array.isArray(maps) || maps.length === 0) {
+        fail(0, 'R1', 'empty maps array');
+        report.ruleFails = ruleFails;
+        return report;
+    }
 
     for (const m of maps) {
         const g = m.grid;
-        // R1 rectangular
-        if (g.length !== ROWS || g.some(r => r.length !== COLS)) fail(m.id, 'R1', 'not ' + ROWS + 'x' + COLS);
+        // R1 rectangular: a malformed/short grid fails R1 instead of throwing
+        // on later checks that index ROWS/COLS coordinates.
+        if (!Array.isArray(g) || g.length !== ROWS || g.some(r => typeof r !== 'string' || r.length !== COLS)) {
+            fail(m.id, 'R1', 'not ' + ROWS + 'x' + COLS);
+            continue;
+        }
 
         // R2 corners wall
         for (const [cy, cx] of [[0,0],[0,COLS-1],[ROWS-1,0],[ROWS-1,COLS-1]])
@@ -200,6 +211,7 @@ function checkFile(file) {
         // BOTH orthogonal connector tiles are open floor (the walls are not
         // connected through a shared edge). Wall-wall corner contacts that are
         // part of a solid block, or where a connector is also wall, are fine.
+        const r6Seen = new Set();
         for (let y = 1; y < ROWS - 1; y++) {
             for (let x = 1; x < COLS - 1; x++) {
                 if (!isWall(g[y][x])) continue;
@@ -207,6 +219,12 @@ function checkFile(file) {
                     const ny = y + dy, nx = x + dx;
                     if (ny < 0 || ny >= ROWS || nx < 0 || nx >= COLS) continue;
                     if (!isWall(g[ny][nx])) continue;
+                    // Dedupe: each unordered diagonal pair is seen from both
+                    // endpoints; report it once (gate outcome unchanged).
+                    const ka = y + ',' + x, kb = ny + ',' + nx;
+                    const key = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+                    if (r6Seen.has(key)) continue;
+                    r6Seen.add(key);
                     const a = g[y][nx], b = g[ny][x]; // the two orthogonal connectors
                     if (isWalkP(a) && isWalkP(b)) fail(m.id, 'R6', 'diagonal wall touch at ('+y+','+x+')->('+ny+','+nx+')');
                 }
@@ -289,13 +307,18 @@ function checkFile(file) {
             }
         }
 
-        // R9 connectivity: all player floor reachable from PP; house from DD
+        // R9 connectivity: all player floor reachable from PP; house from DD.
+        // Exact-two-P gate: the grid must contain exactly two 'P' tiles, and
+        // they must form the adjacent PP pair used as the BFS seed.
         let ppRow = -1, ppCols = [];
+        let pCount = 0;
         for (let y = 0; y < ROWS; y++) {
+            for (let x = 0; x < COLS; x++) if (g[y][x] === 'P') pCount++;
             const idx = g[y].indexOf('PP');
-            if (idx !== -1) { ppRow = y; ppCols = [idx, idx+1]; break; }
+            if (idx !== -1 && ppRow < 0) { ppRow = y; ppCols = [idx, idx+1]; }
         }
-        if (ppRow < 0) fail(m.id, 'R9', 'no PP');
+        if (pCount !== 2) fail(m.id, 'R9', 'P tile count ' + pCount + ' (expected exactly 2)');
+        else if (ppRow < 0) fail(m.id, 'R9', 'no PP');
         else if (g[ppRow][ppCols[0]] !== 'P' || g[ppRow][ppCols[1]] !== 'P')
             fail(m.id, 'R9', 'PP pair not two P tiles at (' + ppRow + ',' + ppCols[0] + ')');
         else {

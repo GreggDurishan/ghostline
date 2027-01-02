@@ -1,18 +1,29 @@
 # Ghostline
 
-An HTML/JS attempt to accurately recreate Pac-Man gameplay — movement, ghost AI, frightened mode, Elroy speedup, and the original's quirks (corner-cutting, tunnel slowdowns, red zones, the level-256 end bug). 
+A Mobile-ready HTML/JS attempt to accurately recreate Pac-Man gameplay — movement, ghost AI, frightened mode, Elroy speedup, and the original's quirks (corner-cutting, tunnel slowdowns, red zones, the level-256 end bug).
 
-![Ghostline title screen](screenshots/titleScreen.jpg)
+**Live demo:** [greggdurishan.github.io/ghostline/](https://greggdurishan.github.io/ghostline/)
 
-![Info panel — player/ghost speed and scatter/chase](screenshots/infoScreen.jpg)
+[![Ghostline title screen](screenshots/titleScreen.jpg)](screenshots/titleScreen.jpg)
 
-![Ghost pathing diagram](screenshots/pathingInfo.jpg)
+[![Info panel — player/ghost speed and scatter/chase](screenshots/infoScreen.jpg)](screenshots/infoScreen.jpg)
 
-![Easy Map](screenshots/easyMap.jpg)
+[![Ghost pathing diagram](screenshots/pathingInfo.jpg)](screenshots/pathingInfo.jpg)
 
-![Medium Map](screenshots/mediumMap.jpg)
+[![Easy Map](screenshots/easyMap.jpg)](screenshots/easyMap.jpg)
 
-![Hard Map End-Bug](screenshots/hardMap.jpg)
+[![Medium Map](screenshots/mediumMap.jpg)](screenshots/mediumMap.jpg)
+
+[![Hard Map End-Bug](screenshots/hardMap.jpg)](screenshots/hardMap.jpg)
+
+## How to play
+
+Use the **arrow keys** or **WASD** to move. On touch devices, touch and drag
+anywhere in the game area — the joystick indicator stays centered on the
+ghost house and shows the selected direction. The two menu buttons at the top
+— **Controls** (map, level, speed, and sound) and **Info** (ghost and
+scoring details) — open panels with more options. Use the live demo above,
+or serve the folder locally with any static file server.
 
 ### Maps
 
@@ -27,7 +38,7 @@ The classic 80s layout, plus generated easy, medium, and hard maps:
 | `maps/` | Map JSON: `80s`, `easy`, `medium`, `hard`, `ghosthouse` |
 | `bibles/` | `gamebible` — canonical record of Ghostline as it behaves; `pacbible` — reference record of the original 1980 game |
 | `mapgen/` | Map generator (`mapgen.js`, `rules-check.js`, `gen-batch.js`) |
-| `music/` | The "Abale Ndikuwuzeni" ABC song and its demo player |
+| `music/` | [Gasper Nali - Abale Ndikuwuzeni.abc](music/Gasper%20Nali%20-%20Abale%20Ndikuwuzeni.abc) and its [demo player](music/demo/index.html) |
 | `screenshots/` | Screenshots used in this README |
 
 ## Credit

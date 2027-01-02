@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ABC → Web Audio demo</title>
 <script src="abcjs-basic-min.js"></script>
 <style>
@@ -19,12 +19,12 @@
   }
   button, select {
     background: #2a2f45; color: #e8eaf2; border: 1px solid #3a4060;
-    border-radius: 6px; padding: 6px 14px; font-size: 0.95rem; cursor: pointer;
+    border-radius: 6px; padding: 6px 14px; font-size: 16px; cursor: pointer;
   }
   button:disabled { opacity: 0.45; cursor: default; }
   button.primary { background: #3b6ea5; border-color: #4a80b8; }
   label { font-size: 0.85rem; color: #aab0c8; display: flex; align-items: center; gap: 6px; }
-  input[type=range] { width: 110px; }
+  input[type=range] { flex: 1 1 auto; min-width: 80px; width: 110px; }
   #progressRow {
     display: flex; gap: 10px; align-items: center;
     background: #1d2030; border: 1px solid #2c3046; border-radius: 8px;
@@ -32,7 +32,7 @@
   }
   #progress { flex: 1; width: auto; }
   #timeLabel {
-    font-size: 0.8rem; color: #aab0c8; min-width: 96px;
+    font-size: 0.8rem; color: #aab0c8; min-width: 80px; flex-shrink: 0;
     font-variant-numeric: tabular-nums;
   }
   #status {
@@ -48,17 +48,17 @@
   }
   #paper {
     margin-top: 14px; background: #fdfdf6; border-radius: 8px; padding: 0;
-    overflow-x: auto; position: relative;
+    overflow-x: hidden; position: relative;
     color: #111; /* abcjs text uses currentColor — keep it dark on the ivory panel */
   }
-  #paper svg { display: block; }
+  #paper svg { display: block; width: 100%; height: auto; }
   #paper:empty { display: none; }
   /* sheet title — styled as the top of the ivory paper; sits outside #paper
      so renderAbc re-renders don't wipe it and the cursor coords stay aligned */
   #scoreTitle {
     margin-top: 14px; background: #fdfdf6; color: #111;
     border-radius: 8px 8px 0 0; padding: 14px;
-    font-size: 1.6rem; font-weight: 600; text-align: center;
+    font-size: clamp(1rem, calc(4vw + 0.5rem), 1.6rem); font-weight: 600; text-align: center;
   }
   #scoreTitle:empty { display: none; }
   #scoreTitle:not(:empty) + #paper { margin-top: 0; border-radius: 0 0 8px 8px; }
@@ -76,6 +76,12 @@
     pointer-events: none;
     box-sizing: border-box;
     transition: left 90ms linear, top 90ms linear, width 90ms linear, height 90ms linear;
+  }
+  @media (max-width: 480px) {
+    body { margin: 12px auto; padding: 0 8px; }
+    #scoreTitle { padding: 10px; }
+    button, select { padding: 6px 10px; }
+    #controls, #progressRow, #bottomBar { padding: 8px 10px; }
   }
 </style>
 </head>
@@ -127,6 +133,7 @@
   var totalSec = 0;
   var songEnd = 0;     // last note's end — totalSec adds a 0.5s tail on top of this
   var loopLenSec = 0;  // songEnd rounded up to whole beats — the loop period
+  var beatSec = 0;     // one beat in native song seconds (globalMpqn / 1e6) — seek grid
   var loopAnchor = 0;  // absolute ctx time of song second 0 for the current loop
   var seekPos = 0;     // song-seconds position playback starts from
   var ctx = null;
@@ -139,9 +146,10 @@
   var playing = false;
   var visualTune = null;   // rendered tune object — required for cursor timing
   var cursorDiv = null;
-  var cursorTimer = null;  // TimingCallbacks driving the playhead
+  var cursorInterval = null;  // interval driving the playhead from the audio clock
   var progressTimer = null;
   var endTimer = null;
+  var schedTimer = null;
   var draggingSlider = false;
   var playStartCtx = 0;    // ctx.currentTime when current playback began
   var playScale = 1;       // tempo scale applied to current playback
@@ -162,8 +170,8 @@
   }
 
   function fmtTime(s) {
-    s = Math.max(0, s);
-    var m = Math.floor(s / 60), r = Math.round(s % 60);
+    var total = Math.round(Math.max(0, s));
+    var m = Math.floor(total / 60), r = total % 60;
     return m + ':' + (r < 10 ? '0' : '') + r;
   }
 
@@ -184,7 +192,14 @@
         do { b = u8[p++]; delta = (delta << 7) | (b & 0x7f); } while (b & 0x80);
         tick += delta;
         var status = u8[p];
-        if (status < 0x80) { status = runningStatus; } else { p++; runningStatus = status; }
+        if (status < 0x80) {
+          if (!runningStatus) { p++; continue; } // no running status: consume byte, skip event
+          status = runningStatus;
+        } else {
+          p++;
+          // only channel-voice messages set running status; meta/sysex clear it
+          runningStatus = status < 0xf0 ? status : 0;
+        }
         var type = status & 0xf0;
         if (status === 0xff) { // meta event
           var mtype = u8[p++];
@@ -196,11 +211,20 @@
           var pitch = u8[p++], vel = u8[p++];
           var key = (status & 0x0f) * 128 + pitch;
           if (vel > 0) {
+            // duplicate note-on: close the previous open note at this tick, then overwrite
+            if (open[key]) {
+              notesT.push({ pitch: open[key].pitch, startTick: open[key].startTick, vel: open[key].vel, endTick: tick });
+            }
             open[key] = { pitch: pitch, startTick: tick, vel: vel };
           } else if (open[key]) {
             notesT.push({ pitch: open[key].pitch, startTick: open[key].startTick, vel: open[key].vel, endTick: tick });
             delete open[key];
           }
+        } else if (status >= 0xf0) { // sysex / other system message: var-len length, then payload
+          var slen = 0;
+          do { b = u8[p++]; slen = (slen << 7) | (b & 0x7f); } while (b & 0x80);
+          p += slen;
+          runningStatus = 0;
         } else if (type === 0x80) { // note off
           var p2 = u8[p++]; u8[p++];
           var key2 = (status & 0x0f) * 128 + p2;
@@ -222,6 +246,56 @@
   }
 
   // ---- parse + prepare ----
+  // abcjs lays each voice-triple system out at a minimum width of ~622.6
+  // and never wraps, so staffwidth must be at least 600; for wide paper
+  // staffwidth = paperW - 30. `responsive: 'resize'` makes abcjs emit a
+  // viewBox (staffwidth + 30 wide) with no width/height attributes, so
+  // the CSS `#paper svg { width: 100%; height: auto }` scales the
+  // coordinate system itself instead of clipping the drawing at the
+  // element's width. No `scale` option: it applies a CSS transform on
+  // the SVG, compounding with width:100% and clipping the display.
+  // Re-rendering wipes #paper, so drop stale cursor state, then re-park it.
+  function renderPaper() {
+    var paperW = paperEl.clientWidth || (document.documentElement.clientWidth - 32);
+    var staffwidth = Math.max(600, paperW - 30);
+    var opts = { width: staffwidth, staffwidth: staffwidth, responsive: 'resize' };
+    try {
+      var rendered = ABCJS.renderAbc('paper', loadedAbc, opts);
+      visualTune = rendered && rendered.length ? rendered[0] : null;
+    } catch (e) {
+      visualTune = null; /* notation render failed — audio still ready */
+    }
+    clearInterval(cursorInterval); /* no stale live cursor for previous render */
+    cursorInterval = null;
+    cursorProbe = null; /* re-rendered tune: drop stale probe */
+    cursorDiv = null;   /* renderAbc wiped #paper — drop detached cursor div */
+    showCursorAt(seekPos); /* cursor visible, parked at the seek position */
+    // Resize during playback must not freeze the cursor: re-parked above is
+    // static, so restart the live interval (audio clock, not the DOM render).
+    if (playing && visualTune) {
+      try {
+        cursorInterval = setInterval(updateCursor, 100);
+        updateCursor();
+      } catch (e) {
+        cursorDiv = null;
+        clearInterval(cursorInterval);
+        cursorInterval = null;
+        window.__demo.cursorError = e.message;
+      }
+    }
+  }
+
+  // The render depends on paperWidth again, so re-render on resize
+  // (debounced). Playback is not stopped; renderPaper() resets and re-parks
+  // the cursor, restarting its live interval while playing.
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (loadedAbc) renderPaper();
+    }, 150);
+  });
+
   function prepare(renderScore) {
     var abcText = loadedAbc;
     try {
@@ -287,13 +361,20 @@
       window.__demo.instRange = [instLo, instHi];
       songEnd = maxEnd;
       totalSec = maxEnd + 0.5;
-      // loop period: songEnd rounded up to a whole number of beats so the
-      // restart lands on the beat grid instead of leaving a dead gap
-      var beatSong = 60 / baseBpm;
-      loopLenSec = Math.ceil(songEnd / beatSong) * beatSong;
+      // loop period: nearest whole number of beats (exact conductor tempo, not
+      // rounded BPM) so the restart lands on the beat grid at the actual song end
+      var beatSong = globalMpqn / 1e6;
+      beatSec = beatSong;
+      window.__demo.beatSec = beatSec;
+      loopLenSec = Math.max(beatSong, Math.round(songEnd / beatSong) * beatSong);
       window.__demo.loopLenSec = loopLenSec;
       seekPos = 0;
 
+      // notes were pushed track-by-track (Vocal, then Drum, then Ins); the
+      // lookahead scheduler walks this array in order and stops at the first
+      // note beyond its window, so it must be start-time ordered or later
+      // tracks starve until the first track drains.
+      notes.sort(function (a, b) { return a.startSec - b.startSec; });
       window.__demo.noteCount = notes.length;
       window.__demo.bpm = baseBpm;
       window.__demo.totalSec = totalSec;
@@ -319,12 +400,7 @@
     }
     // score display (optional; audio works without it)
     if (renderScore) {
-      try {
-        var rendered = ABCJS.renderAbc('paper', abcText);
-        visualTune = rendered && rendered.length ? rendered[0] : null;
-      } catch (e) {
-        visualTune = null; /* notation render failed — audio still ready */
-      }
+      renderPaper();
     }
   }
 
@@ -379,19 +455,34 @@
     return vrc6DriveObj;
   }
 
+  // Display scale of the rendered SVG: computed width vs. its viewBox
+  // width (responsive:'resize' drops the width/height attributes, so
+  // the viewBox is the coordinate-system width; fall back to the width
+  // attribute if there is no viewBox). abcjs event boxes are in SVG
+  // units; cursor div and click offsets are in display pixels, so
+  // convert by this factor.
+  function svgScale() {
+    var svg = paperEl.querySelector('svg');
+    if (!svg) return 1;
+    var vb = svg.getAttribute('viewBox');
+    var wUnit = vb ? parseFloat(vb.split(/\s+/)[2]) : parseFloat(svg.getAttribute('width'));
+    if (!wUnit) return 1; /* missing / non-numeric coordinate width */
+    return svg.getBoundingClientRect().width / wUnit;
+  }
+
   function positionCursorAt(ev) {
     if (!ev || !cursorDiv) return;
     if (ev.left === null || ev.left === undefined) return;
-    cursorDiv.style.left = ev.left + 'px';
-    cursorDiv.style.top = ev.top + 'px';
-    cursorDiv.style.width = ev.width + 'px';
-    cursorDiv.style.height = ev.height + 'px';
+    var s = svgScale();
+    cursorDiv.style.left = ev.left * s + 'px';
+    cursorDiv.style.top = ev.top * s + 'px';
+    cursorDiv.style.width = '3px'; /* constant — never scaled by note duration */
+    cursorDiv.style.height = ev.height * s + 'px';
   }
 
-  function moveCursor(ev) { positionCursorAt(ev); }
-
-  // probe instance: gives us noteTimings (event boxes + times) for static cursor
-  // and click-to-seek, without starting playback
+  // probe instance: gives us noteTimings (event boxes + times) for the cursor
+  // and click-to-seek, without starting playback. The probe uses the tune's
+  // native tempo, so its milliseconds are native song seconds.
   var cursorProbe = null;
   function getProbe() {
     if (!visualTune) return null;
@@ -406,8 +497,10 @@
     return cursorProbe;
   }
 
-  // static cursor: park the indicator at a song position without playing
-  function showCursorAt(songSec) {
+  // Position the cursor at a song position using the probe's noteTimings.
+  // First event at or after the target — no tolerance, so the cursor never
+  // parks on the previous event (behind the requested position).
+  function positionCursorForSec(songSec) {
     var probe = getProbe();
     if (!probe) return;
     try {
@@ -419,13 +512,36 @@
       var ms = songSec * 1000;
       var list = probe.noteTimings;
       var ev = null;
+      // 1 ms epsilon: event times are integer ms, a beat target can be
+      // up to 0.5 ms above its event stamp — without it the cursor jumps
+      // to the next event. 1 ms is far below the half-beat spacing.
       for (var i = 0; i < list.length; i++) {
-        if (list[i].type === 'event' && list[i].milliseconds >= ms - 100) { ev = list[i]; break; }
+        if (list[i].type === 'event' && list[i].left !== null && list[i].left !== undefined &&
+            list[i].milliseconds >= ms - 1) { ev = list[i]; break; }
+      }
+      if (!ev) { // past the last event: park on the last event with a box
+        for (var j = list.length - 1; j >= 0; j--) {
+          if (list[j].type === 'event' && list[j].left !== null && list[j].left !== undefined) { ev = list[j]; break; }
+        }
       }
       positionCursorAt(ev);
     } catch (e) {
       window.__demo.cursorError = e.message;
     }
+  }
+
+  // static cursor: park the indicator at a song position without playing
+  function showCursorAt(songSec) {
+    positionCursorForSec(songSec);
+  }
+
+  // live cursor: derive position from the audio clock (currentSongPos), snap
+  // to the beat grid, and place it via the probe. No scaled-qpm timeline, so
+  // there is no integer-qpm drift proportional to the seek position.
+  function updateCursor() {
+    var pos = currentSongPos();
+    if (beatSec > 0) pos = Math.round(pos / beatSec) * beatSec;
+    positionCursorForSec(pos);
   }
 
   // click a note in the score -> jump to it
@@ -434,8 +550,9 @@
     var svg = paperEl.querySelector('svg');
     if (!probe || !svg) return;
     var rect = svg.getBoundingClientRect();
-    var x = e.clientX - rect.left;
-    var y = e.clientY - rect.top;
+    var s = svgScale();
+    var x = (e.clientX - rect.left) / s; /* display px -> SVG units */
+    var y = (e.clientY - rect.top) / s;
     var list = probe.noteTimings;
     var best = null, bestDist = Infinity;
     for (var i = 0; i < list.length; i++) {
@@ -466,10 +583,92 @@
     timeLabel.textContent = fmtTime(pos) + ' / ' + fmtTime(totalSec);
   }
 
+  function scheduleNote(n, start, scale) {
+    if (n.drum) {
+      // heavy foot drum: pitch-dropping sine, saturated for body, + beater click
+      var osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(170, start);
+      osc.frequency.exponentialRampToValueAtTime(32, start + 0.1);
+      var shaper = ctx.createWaveShaper();
+      shaper.curve = drumCurve;
+      shaper.oversample = '2x';
+      var g = ctx.createGain();
+      var peak = n.vel * 0.85;
+      var decay = Math.min(1.0, Math.max(0.5, n.durSec * scale));
+      g.gain.setValueAtTime(peak, start);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + decay);
+      osc.connect(shaper); shaper.connect(g); g.connect(bus);
+      osc.start(start);
+      osc.stop(start + decay + 0.05);
+      liveNodes.push(osc);
+      // beater click: short noise blip for foot punch
+      var click = ctx.createBufferSource();
+      click.buffer = noiseBuf;
+      var lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1800;
+      var gc = ctx.createGain();
+      gc.gain.setValueAtTime(n.vel * 0.45, start);
+      gc.gain.exponentialRampToValueAtTime(0.0001, start + 0.02);
+      click.connect(lp); lp.connect(gc); gc.connect(bus);
+      click.start(start);
+      click.stop(start + 0.04);
+      liveNodes.push(click);
+    } else if (n.inst) {
+      // VRC6 sawtooth, three octaves below written — a very low growl; bright
+      // 1/sqrt(n) spectrum in vrc6Wave(), soft-clip grit below, sustained gate
+      var osc = ctx.createOscillator();
+      osc.setPeriodicWave(vrc6Wave());
+      osc.frequency.value = midiToFreq(n.pitch) / 8;
+      var sh = ctx.createWaveShaper();
+      sh.curve = vrc6Drive();
+      sh.oversample = '2x';
+      var g3 = ctx.createGain();
+      var peak3 = n.vel * 0.32;
+      // sustained: hold the full note length, then a very long ring-out tail
+      var gate3 = Math.max(0.06, n.durSec * scale);
+      g3.gain.setValueAtTime(0, start);
+      g3.gain.linearRampToValueAtTime(peak3, start + 0.012);
+      g3.gain.setValueAtTime(peak3, start + gate3 * 0.95);
+      g3.gain.exponentialRampToValueAtTime(0.0001, start + gate3 + 0.8);
+      osc.connect(sh); sh.connect(g3); g3.connect(bus);
+      osc.start(start);
+      osc.stop(start + gate3 + 0.9);
+      liveNodes.push(osc);
+    } else {
+      // chiptune lead: square wave with snappy envelope
+      var gate2 = Math.max(0.035, n.durSec * scale * 0.85);
+      var osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.value = midiToFreq(n.pitch);
+      var g2 = ctx.createGain();
+      var peak2 = n.vel * 0.26;
+      g2.gain.setValueAtTime(0, start);
+      g2.gain.linearRampToValueAtTime(peak2, start + 0.006);
+      g2.gain.linearRampToValueAtTime(peak2 * 0.75, start + 0.05);
+      g2.gain.setValueAtTime(peak2 * 0.75, start + gate2);
+      g2.gain.linearRampToValueAtTime(0.0001, start + gate2 + 0.025);
+      var lp2 = ctx.createBiquadFilter();
+      lp2.type = 'lowpass';
+      lp2.frequency.value = 3500;
+      lp2.Q.value = 0.7;
+      osc.connect(lp2);
+      lp2.connect(g2);
+      g2.connect(bus);
+      osc.start(start);
+      osc.stop(start + gate2 + 0.05);
+      liveNodes.push(osc);
+    }
+  }
+
   function scheduleAll(loopRestart) {
     clearTimeout(endTimer);
     clearInterval(progressTimer);
-    if (cursorTimer) { try { cursorTimer.stop(); } catch (e) {} cursorTimer = null; }
+    clearInterval(cursorInterval);
+    clearInterval(schedTimer);
+    schedTimer = null;
+    cursorInterval = null;
     if (!loopRestart) {
       // fresh start: silence anything still ringing
       for (var i = 0; i < liveNodes.length; i++) {
@@ -502,113 +701,55 @@
     window.__demo.fromSec = fromSec;
     window.__demo.ctxNow = ctx.currentTime;
 
-    var scheduled = 0;
-    for (var i = 0; i < notes.length; i++) {
-      var n = notes[i];
-      if (n.startSec < fromSec - 0.005) continue; // seeked past this note
-      scheduled++;
-      var start = t0 + (n.startSec - fromSec) * scale;
-      if (n.drum) {
-        // heavy foot drum: pitch-dropping sine, saturated for body, + beater click
-        var osc = ctx.createOscillator();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(170, start);
-        osc.frequency.exponentialRampToValueAtTime(32, start + 0.1);
-        var shaper = ctx.createWaveShaper();
-        shaper.curve = drumCurve;
-        shaper.oversample = '2x';
-        var g = ctx.createGain();
-        var peak = n.vel * 0.85;
-        var decay = Math.min(1.0, Math.max(0.5, n.durSec * scale));
-        g.gain.setValueAtTime(peak, start);
-        g.gain.exponentialRampToValueAtTime(0.0001, start + decay);
-        osc.connect(shaper); shaper.connect(g); g.connect(bus);
-        osc.start(start);
-        osc.stop(start + decay + 0.05);
-        liveNodes.push(osc);
-        // beater click: short noise blip for foot punch
-        var click = ctx.createBufferSource();
-        click.buffer = noiseBuf;
-        var lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.value = 1800;
-        var gc = ctx.createGain();
-        gc.gain.setValueAtTime(n.vel * 0.45, start);
-        gc.gain.exponentialRampToValueAtTime(0.0001, start + 0.02);
-        click.connect(lp); lp.connect(gc); gc.connect(bus);
-        click.start(start);
-        click.stop(start + 0.04);
-        liveNodes.push(click);
-      } else if (n.inst) {
-        // VRC6 sawtooth, three octaves below written — a very low growl; bright
-        // 1/sqrt(n) spectrum in vrc6Wave(), soft-clip grit below, sustained gate
-        var osc = ctx.createOscillator();
-        osc.setPeriodicWave(vrc6Wave());
-        osc.frequency.value = midiToFreq(n.pitch) / 8;
-        var sh = ctx.createWaveShaper();
-        sh.curve = vrc6Drive();
-        sh.oversample = '2x';
-        var g3 = ctx.createGain();
-        var peak3 = n.vel * 0.32;
-        // sustained: hold the full note length, then a very long ring-out tail
-        var gate3 = Math.max(0.06, n.durSec * scale);
-        g3.gain.setValueAtTime(0, start);
-        g3.gain.linearRampToValueAtTime(peak3, start + 0.012);
-        g3.gain.setValueAtTime(peak3, start + gate3 * 0.95);
-        g3.gain.exponentialRampToValueAtTime(0.0001, start + gate3 + 0.8);
-        osc.connect(sh); sh.connect(g3); g3.connect(bus);
-        osc.start(start);
-        osc.stop(start + gate3 + 0.9);
-        liveNodes.push(osc);
-      } else {
-        // chiptune lead: square wave with snappy envelope
-        var gate2 = Math.max(0.035, n.durSec * scale * 0.85);
-        var osc = ctx.createOscillator();
-        osc.type = 'square';
-        osc.frequency.value = midiToFreq(n.pitch);
-        var g2 = ctx.createGain();
-        var peak2 = n.vel * 0.26;
-        g2.gain.setValueAtTime(0, start);
-        g2.gain.linearRampToValueAtTime(peak2, start + 0.006);
-        g2.gain.linearRampToValueAtTime(peak2 * 0.75, start + 0.05);
-        g2.gain.setValueAtTime(peak2 * 0.75, start + gate2);
-        g2.gain.linearRampToValueAtTime(0.0001, start + gate2 + 0.025);
-        osc.connect(g2);
-        g2.connect(bus);
-        osc.start(start);
-        osc.stop(start + gate2 + 0.05);
-        liveNodes.push(osc);
+    // Chunked lookahead scheduler: schedule only notes whose start falls
+    // within 0.5 s of the audio clock, on a 25 ms tick. Each note is
+    // scheduled exactly once, with its full duration/gate/tail intact -
+    // the lookahead bounds how far AHEAD we schedule, never note length.
+    window.__demo.scheduledCount = 0;
+    var schedIdx = 0;
+    // This pass ends at the next beat-grid restart point. The 0.5 s lookahead
+    // must never schedule past it: the next scheduleAll(true) re-schedules
+    // song second 0, so any note the old pass scheduled at/after passEnd
+    // would be duplicated (and orphaned by liveNodes = [] on restart).
+    var passEnd = loopLenSec > 0 ? loopAnchor + loopLenSec * scale : Infinity;
+    function schedTick() {
+      while (schedIdx < notes.length) {
+        var n = notes[schedIdx];
+        if (n.startSec < fromSec - 0.005) { schedIdx++; continue; } // seeked past this note
+        var start = t0 + (n.startSec - fromSec) * scale;
+        if (start >= passEnd) break; // next pass owns notes from here on
+        if (start > ctx.currentTime + 0.5) break;
+        scheduleNote(n, start, scale);
+        window.__demo.scheduledCount++;
+        schedIdx++;
       }
+      if (schedIdx >= notes.length) { clearInterval(schedTimer); schedTimer = null; }
     }
+    schedTick(); // initial window: notes starting within 0.5 s of now
+    // Empty / already-exhausted notes: no interval to self-clear on a tick.
+    if (schedIdx < notes.length) schedTimer = setInterval(schedTick, 25);
 
     playing = true;
     window.__demo.playing = true;
     window.__demo.seekPos = fromSec;
-    window.__demo.scheduledCount = scheduled;
     playBtn.disabled = true;
     stopBtn.disabled = false;
     setStatus('Playing from ' + fmtTime(fromSec) + ' — ' + fmtTime((totalSec - fromSec) * scale) + ' remaining.');
     syncBottomBtn();
 
-    // playhead cursor, driven directly by TimingCallbacks so it can seek
+    // playhead cursor, driven from the audio clock: park it at the seek
+    // position, then refresh it on an interval from currentSongPos() snapped
+    // to the beat grid. If the probe fails the cursor stays absent but
+    // playback continues.
     if (visualTune) {
       try {
-        if (!cursorDiv) {
-          cursorDiv = document.createElement('div');
-          cursorDiv.className = 'abcjs-cursor';
-          paperEl.appendChild(cursorDiv);
-        }
-        cursorTimer = new ABCJS.TimingCallbacks(visualTune, {
-          qpm: baseBpm / scale,
-          eventCallback: moveCursor
-        });
-        // the cursor timeline is qpm-scaled (stretched by `scale`); fromSec is in
-        // native seconds, so convert it into the cursor's time base or it lands early
-        if (fromSec > 0.05) cursorTimer.setProgress(fromSec * scale, 'seconds');
-        cursorTimer.start();
+        showCursorAt(fromSec);
+        cursorInterval = setInterval(updateCursor, 100);
+        updateCursor();
       } catch (e) {
         cursorDiv = null;
-        cursorTimer = null;
+        clearInterval(cursorInterval);
+        cursorInterval = null;
         window.__demo.cursorError = e.message;
       }
     }
@@ -623,7 +764,11 @@
     if (loopEl.checked) {
       // absolute time of the grid point: song second loopLenSec of this iteration
       var restartAt = loopAnchor + loopLenSec * scale;
-      // fire early enough that scheduling 1700+ nodes finishes before the grid point
+      // Fire 0.2 s early so the new pass's initial 0.5 s lookahead window is
+      // already scheduled before the grid point. Safe only because the old
+      // pass's schedTick stops at passEnd (= restartAt); without that cap
+      // the old lookahead would already have scheduled the first ~0.3 s
+      // of the next pass.
       var lead = Math.max(0, (restartAt - ctx.currentTime - 0.2) * 1000);
       endTimer = setTimeout(function () {
         seekPos = 0;
@@ -642,7 +787,10 @@
   function stopPlaying(updateUi) {
     clearTimeout(endTimer);
     clearInterval(progressTimer);
-    if (cursorTimer) { try { cursorTimer.stop(); } catch (e) {} cursorTimer = null; }
+    clearInterval(cursorInterval);
+    clearInterval(schedTimer);
+    schedTimer = null;
+    cursorInterval = null;
     // cursorDiv stays parked at its last position (shows where we stopped/seeked)
     for (var i = 0; i < liveNodes.length; i++) {
       try { liveNodes[i].stop(); } catch (e) { /* not started yet */ }
@@ -661,6 +809,10 @@
   }
 
   function seekTo(sec) {
+    // Snap to the beat grid (native seconds): playback then resumes exactly on
+    // a beat at the 95% tempo, instead of a sub-beat offset that stays
+    // off-beat for the rest of the playback.
+    if (beatSec > 0) sec = Math.round(sec / beatSec) * beatSec;
     seekPos = Math.max(0, Math.min(sec, totalSec - 0.05));
     window.__demo.seekPos = seekPos;
     if (playing) {
@@ -697,6 +849,9 @@
   });
 
   function loadText(text, label) {
+    // stop the old song first: its scheduled nodes/timers must not keep
+    // running into the new file; prepare() then resets seekPos/cursor to 0
+    if (playing) stopPlaying(true);
     loadedAbc = text;
     // sheet title: last path segment of the label, minus the extension
     var stem = (label || '').split('/').pop().replace(/\.[^.]+$/, '');

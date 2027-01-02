@@ -43,6 +43,7 @@ function updateChaserSpeedUp() {
   const remaining = pellets.size; // dots left on the board
   const band = CONFIG.CHASER_ELROY.find(
     (b) => game.level >= b.min && game.level <= b.max);
+  if (!band) return; // level outside every band (unreachable for level >= 1)
   g.speedUp =
     remaining <= band.su2 ? 2 :
     remaining <= band.su1 ? 1 : 0;
@@ -53,16 +54,20 @@ function updateChaserSpeedUp() {
 // The fruit entry for a level from CONFIG.FRUIT_TABLE (L13+ -> crown).
 function fruitForLevel(level) {
   const t = CONFIG.FRUIT_TABLE;
+  if (level < 1) return t[0]; // clamp below the first band
   for (const f of t) {
     if (level >= f.min && level <= f.max) return f;
   }
   return t[t.length - 1];
 }
 
-// Spawn the level's next fruit on the next fruit-spawn tile. The tiles from
-// notes.fruit_spawns (0 to n) are cycled per spawn: first spawn -> tile 0,
-// second -> tile 1, and so on. Zero tiles means no fruit spawns.
+// Spawn the level's next fruit on the next fruit-spawn tile. fruitSpawns
+// always includes defaultFruitSpawn first (prepended in applyMapData),
+// followed by any notes.fruit_spawns tiles, cycled per spawn: first
+// spawn -> the default tile, second -> the next tile, and so on. The
+// length-0 guard below is therefore defensive only.
 function spawnFruit() {
+  if (fruit) return; // a fruit is still visible: keep it and the spawn cycle
   if (!fruitSpawns || fruitSpawns.length === 0) return;
   const tile = fruitSpawns[fruitSpawnIndex % fruitSpawns.length];
   fruitSpawnIndex++;
@@ -106,19 +111,21 @@ function checkFruit() {
   const fx = fruit.cxNative; // render-only: native-px x center
   const fy = (fruit.row + 0.5) * CONFIG.NATIVE_TILE; // render-only
   const t = playerCenterTile();
-  if (t.row === fruit.row && (t.col === fruit.col || t.col === fruit.col - 1)) {
+  if (t.row === fruit.row && (t.col === fruit.col || (fruit.col > 0 && t.col === fruit.col - 1))) {
     addScore(fruit.points);
     audioFruit();
     startFruitBurst(fx, fy, fruit.color); // render-only: pickup burst
-    fruitScore = { x: fx, y: fy, t0: performance.now() / 1000, value: fruit.points };
+    fruitScore = { x: fx, y: fy, age: 0, value: fruit.points }; // sim-time age, advanced in update()
     fruit = null;
   }
 }
 
-// Clear the fruit state — called on level start, death, restart, and reset.
+// Clear the fruit state (null only) — called on level start, death,
+// restart, and reset. The spawn-index reset is separate: it happens only
+// on level/restart paths (updateLevelCleared / resetGameState), so a
+// death does not restart the fruit spawn cycle.
 function clearFruit() {
   fruit = null;
-  fruitSpawnIndex = 0;
 }
 
 // Add to the score and award one extra life on the FIRST crossing of the
@@ -135,17 +142,21 @@ function addScore(n) {
 
 // level clear
 
+// Enter the level-256 end bug from a level clear (no flash, no pause).
+function enterEndBug() {
+  levelClearFlash = null;
+  levelClearTimer = 0;
+  loadLevel(CONFIG.KILL_SCREEN_LEVEL); // sets game.level = 256 and re-parses the map
+  syncLevelControls(); // level dropdown + querystring reflect level 256
+  startEndBug();
+}
+
 function checkLevelClear() {
+  if (game.state !== "playing") return;
   if (pellets.size === 0 && powerPellets.size === 0) {
     addScore(CONFIG.SCORE_LEVEL_CLEAR);
     if (game.level + 1 >= CONFIG.KILL_SCREEN_LEVEL) {
-      // End-bug transition (clearing into level 256): skip the level-clear
-      // flash and the levelCleared pause, and go straight to the end bug.
-      levelClearFlash = null;
-      levelClearTimer = 0;
-      loadLevel(CONFIG.KILL_SCREEN_LEVEL); // sets game.level = 256 and re-parses the map
-      syncLevelControls(); // level dropdown + querystring reflect level 256
-      startEndBug();
+      enterEndBug();
       return;
     }
     audioPauseMusic();
@@ -153,24 +164,21 @@ function checkLevelClear() {
     audioFanfare();
     game.state = "levelCleared";
     levelClearTimer = 2; // seconds of pause before the next level starts
-    levelClearFlash = { t0: performance.now() / 1000 }; // render-only: full-canvas flash
+    levelClearFlash = { age: 0 }; // render-only: full-canvas flash (sim-time age, advanced in update())
   }
 }
 
 // Tick down the level-clear pause; when it ends, load the next level,
 // respawn everything, and return to "playing". When the next level is the
 // level-256 end bug, load it and enter the terminal end-bug state instead
-// (no level-clear bonus, no level 257).
+// (no level 257).
 function updateLevelCleared(step) {
   levelClearTimer -= step;
   if (levelClearTimer > 0) return;
   levelClearTimer = 0;
   const nextLevel = game.level + 1;
   if (nextLevel >= CONFIG.KILL_SCREEN_LEVEL) {
-    levelClearFlash = null; // no flash before the end bug
-    loadLevel(CONFIG.KILL_SCREEN_LEVEL); // sets game.level = 256 and re-parses the map
-    syncLevelControls(); // level dropdown + querystring reflect level 256
-    startEndBug();
+    enterEndBug();
     return;
   }
   audioStopAllLoops(); // no loop carries into the next level (state-driven restart only)
@@ -182,6 +190,7 @@ function updateLevelCleared(step) {
   elroySuspended = false; // new level: no pending Elroy suspension
   resetHouseRelease("personal"); // new level: personal dot counters
   clearFruit(); // no fruit carries over into the next level
+  fruitSpawnIndex = 0; // new level: restart the fruit spawn cycle
   startModeCycle(); // a level starts in scatter
   spawnPlayer();
   spawnGhosts();
@@ -201,8 +210,8 @@ const KILL_GLYPH_COLORS = ["#7fe8ff", "#5ff0c0", "#ffb8ff", "#ff2d78", "#ffd75e"
 // right half of the maze (cols >= floor(C/2)). The same seed is used on every
 // load, so the garble is identical each time the kill screen loads.
 function seedGarbleField() {
-  const R = CONFIG.GRID_ROWS;
-  const C = CONFIG.GRID_COLS;
+  const R = view.GRID_ROWS;
+  const C = view.GRID_COLS;
   const split = Math.floor(C / 2);
   const rand = mulberry32(CONFIG.KILL_SCREEN_SEED);
   garbleField = [];
@@ -256,53 +265,60 @@ function entitiesCollide(a, b) {
 }
 
 function checkCollisions() {
+  // First pass: eat a frightened ghost (one per frame) before any
+  // lethal collision is judged, so an eatable ghost on the player's
+  // tile scores even when a normal ghost shares the same tile.
   for (const g of game.entities) {
     if (g.type !== "ghost") continue;
     if (g.state === "eyes") continue; // eyes are harmless
+    if (g.state !== "frightened") continue;
     if (!entitiesCollide(player, g)) continue;
-    if (g.state === "frightened") {
-      // Eat the ghost: chain score (200/400/800/1600, capped at the last),
-      // then the ghost becomes eyes that path back to the house at 2x
-      // normal speed (updateEyes(); the house-side hook is
-      // ghostEyesArrived()).
-      const value = CONFIG.SCORE_GHOST_CHAIN[
-        Math.min(ghostChain, CONFIG.SCORE_GHOST_CHAIN.length - 1)
-      ];
-      addScore(value);
-      ghostChain++;
-      g.state = "eyes";
-      g.frightened = false;
-      g.dir = { dr: 0, dc: 0 };
-      g.progress = 0;
-      g.trail = []; // render-only: start a fresh eyes-trail
-      // Pause the whole simulation for 1 s while the score popup plays at
-      // the eat spot; the player and the eaten ghost are hidden during it.
-      ghostEatAnim = {
-        x: player.x, y: player.y,
-        t0: performance.now() / 1000,
-        value, ghost: g,
-      };
-      audioGulp();
-      audioStartSiren();
-      ghostEatPause = CONFIG.GHOST_EATEN_PAUSE;
-      // One eat per frame: a second frightened ghost colliding in the same
-      // frame is left for the next frame's checkCollisions().
-      break;
-    } else {
-      if (!godMode) {
-        killPlayer();
-        return;
-      }
-      // godMode: lethal hit skipped; keep looping so a frightened ghost
-      // in the same frame can still be eaten.
-    }
+    // Eat the ghost: chain score (200/400/800/1600, capped at the last),
+    // then the ghost becomes eyes that path back to the house at 2x
+    // normal speed (updateEyes(); the house-side hook is
+    // ghostEyesArrived()).
+    const value = CONFIG.SCORE_GHOST_CHAIN[
+      Math.min(ghostChain, CONFIG.SCORE_GHOST_CHAIN.length - 1)
+    ];
+    addScore(value);
+    ghostChain++;
+    g.state = "eyes";
+    g.frightened = false;
+    g.dir = { dr: 0, dc: 0 };
+    g.progress = 0;
+    g.trail = []; // render-only: start a fresh eyes-trail
+    // Pause the whole simulation for 1 s while the score popup plays at
+    // the eat spot; the player and the eaten ghost are hidden during it.
+    ghostEatAnim = {
+      x: player.x, y: player.y,
+      age: 0, // sim-time age, advanced in update() (advanceRenderAnims)
+      value, ghost: g,
+    };
+    audioGulp();
+    audioStartSiren();
+    ghostEatPause = CONFIG.GHOST_EATEN_PAUSE;
+    // One eat per frame: a second frightened ghost colliding in the same
+    // frame is left for the next frame's checkCollisions().
+    break;
+  }
+  // Second pass: lethal check. Only non-frightened, non-eyes ghosts
+  // can kill; under godMode lethal hits are skipped.
+  if (godMode) return;
+  for (const g of game.entities) {
+    if (g.type !== "ghost") continue;
+    if (g.state === "eyes" || g.state === "frightened") continue;
+    if (!entitiesCollide(player, g)) continue;
+    killPlayer();
+    return;
   }
 }
 
 // Player hit by a normal ghost: lose a life, reset all positions, and
 // clear frightened state. When the last life is gone, the game ends.
 function killPlayer() {
-  audioStopFrightenedLoop();
+  // Stop all loops (frightened + siren): spawnGhosts() resets eyes, so a
+  // leaked siren would never be stopped by ghostEyesArrived().
+  audioStopAllLoops();
   audioPauseMusic();
   game.lives--;
   frightenedTimer = 0;
@@ -352,7 +368,6 @@ function triggerGameOver() {
 function resetGameState() {
   audioStopAll();
   game.score = 0;
-  godMode = false;
   game.lives = livesForMapMode(game.mapMode);
   frightenedTimer = 0;
   ghostChain = 0;
@@ -361,10 +376,13 @@ function resetGameState() {
   elroySuspended = false; // fresh game: no pending Elroy suspension
   resetHouseRelease("personal"); // fresh game: personal dot counters
   clearFruit();
+  fruitSpawnIndex = 0; // fresh game: restart the fruit spawn cycle
   // Clear render-only animation state so nothing carries across a reset.
   playerMouth = 0;
   playerFacing = { dr: 0, dc: 1 };
   deathAnim = null;
+  deathAnimT = 0;
+  garbleField = null;
   deathContact = 0;
   deathPause = 0;
   deathHideGap = 0;
@@ -376,7 +394,7 @@ function resetGameState() {
   fruitScore = null;
   fruitBurst = null;
   levelClearFlash = null;
-  nextLifeAt = CONFIG.EXTRA_LIFE_EVERY; // score is 0 again: first boundary at 10,000
+  nextLifeAt = CONFIG.EXTRA_LIFE_STEP; // score is 0 again: first boundary at 10,000
   startModeCycle(); // a fresh game starts in scatter
   spawnPlayer();
   spawnGhosts();

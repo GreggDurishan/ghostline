@@ -8,6 +8,7 @@ function startGame() {
   // resetGame(); just begin the simulation.
   game.state = "playing";
   readyTimer = CONFIG.READY_TIME; // show READY! at the start of the round
+  nudgeAddressBarHide(); // JS-only scroll: re-hide the mobile address bar
   audioStartMusic();
 }
 
@@ -26,8 +27,12 @@ const KEY_DIRS = {
   D: { dr: 0, dc: 1 },
 };
 
-// Held direction keys, in press order. The most recently pressed direction
-// that is still held is the desired direction (null when none is held).
+// Held direction keys, in press order, stored as {key, dir, at} so
+// keyup removes the exact key pressed (WASD/arrow aliases share
+// directions) and reversal gating can compare press times. The desired
+// direction is the joystick's dominant axis while a joystick is
+// active, else the most recently pressed still-held direction (null
+// when none is held).
 let heldDirs = [];
 let cheatBuf = ""; // secret "iddqd" toggle buffer (last 5 single-char keys)
 
@@ -39,20 +44,30 @@ let cheatBuf = ""; // secret "iddqd" toggle buffer (last 5 single-char keys)
 // reset — see spawnPlayer). Ghosts never buffer.
 let inputBuffer = null;
 
+// Swipe buffer (touch/pointer): captured only on pointerup, from the
+// last selected direction (joystickCandidates[0] at release). While the
+// touch is held, intent is live only — never buffered. The captured
+// direction survives exactly 5 tile centers after release, then expires;
+// consumed when a turn/start uses its direction.
+let swipeBuffer = null; // { dr, dc, at, tilesLeft } or null
+
 function desiredDir() {
   if (joystick && (joystick.h || joystick.v)) {
     // Joystick active: the dominant axis (larger displacement) wins.
     if (joystick.h && joystick.v) return joystick.hMag >= joystick.vMag ? joystick.h : joystick.v;
     return joystick.h || joystick.v;
   }
-  return heldDirs.length ? heldDirs[heldDirs.length - 1] : null;
+  return heldDirs.length ? heldDirs[heldDirs.length - 1].dir : null;
 }
 
 // Joystick intent as an ordered candidate list for the player's current
-// direction (re-evaluated per frame; never buffered). Moving: reversal
-// (parallel axis opposite current dir) first, then the perpendicular axis,
-// then the parallel axis (continuation). Stopped: the larger-magnitude
-// axis first, then the other. Single-axis is trivial.
+// direction (re-evaluated per frame; never buffered while held — the
+// first entry is captured into swipeBuffer only on pointerup). Moving: reversal
+// (parallel axis opposite current dir) first, then the perpendicular
+// axis — but only when its displacement reaches 60% of the parallel
+// axis, so a small drift off a held swipe cannot steal a turn, while
+// a deliberate diagonal still turns — then the parallel axis
+// (continuation). Stopped: larger-magnitude axis first, then the other.
 function joystickCandidates(curDir) {
   if (!joystick || (!joystick.h && !joystick.v)) return [];
   const axes = [];
@@ -69,7 +84,7 @@ function joystickCandidates(curDir) {
   const perp = find(perpAxis);
   const out = [];
   if (parallel && parallel.dir.dr === -curDir.dr && parallel.dir.dc === -curDir.dc) out.push(parallel.dir);
-  if (perp) out.push(perp.dir);
+  if (perp && (!parallel || perp.mag >= parallel.mag * 0.6)) out.push(perp.dir);
   if (parallel && !out.includes(parallel.dir)) out.push(parallel.dir);
   return out;
 }
@@ -93,14 +108,20 @@ function isDirImmediatelyApplicable(dir) {
   return false;
 }
 
+// True when the named overlay panel exists and is open (null-safe).
+function panelIsOpen(id) {
+  const el = document.getElementById(id);
+  return !!(el && el.classList.contains("open"));
+}
+
 function onKey(e) {
   // Space: close an open overlay panel first (info or controls — closing
   // resumes a panel-paused game), then start from the start screen,
   // pause/resume during play, and "play again" from a terminal state
   // (gameOver / endBug) — the same action as the Start Over button.
   if (e.key === " " || e.code === "Space") {
-    const infoOpen = document.getElementById("info-panel").classList.contains("open");
-    const controlsOpen = document.getElementById("controls-panel").classList.contains("open");
+    const infoOpen = panelIsOpen("info-panel");
+    const controlsOpen = panelIsOpen("controls-panel");
     if (infoOpen || controlsOpen) {
       e.preventDefault();
       if (!e.repeat) {
@@ -122,21 +143,50 @@ function onKey(e) {
       e.preventDefault();
       if (!e.repeat) resumeGame();
     }
+    // Space is handled here, so a focused button must not also activate
+    // on keyup. Blur it now (keydown); onKeyUp also preventDefault()s
+    // Space so the keyup click cannot fire even if focus returns.
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     return;
   }
-  // M toggles the settings (controls) menu, ? toggles the info menu.
-  if (e.key.toLowerCase() === "m" || e.key === "?") {
+  if (typeof e.key !== "string" || !e.key) return; // guard: no key (e.g. synthetic events) — do not dereference below
+  // Esc toggles the settings (controls) menu, ? toggles the info menu.
+  // M / N mute music / SFX, Y toggles the red/pink zone display, and
+  // T toggles target-display-all (all on unless every ghost is already on,
+  // in which case all off).
+  if (e.key === "Escape" || e.key === "?" ||
+      e.key.toLowerCase() === "m" || e.key.toLowerCase() === "n" ||
+      e.key.toLowerCase() === "y" || e.key.toLowerCase() === "t") {
     if (!e.repeat) {
-      const infoOpen = document.getElementById("info-panel").classList.contains("open");
-      const controlsOpen = document.getElementById("controls-panel").classList.contains("open");
+      const infoOpen = panelIsOpen("info-panel");
+      const controlsOpen = panelIsOpen("controls-panel");
       if (e.key === "?") {
         if (infoOpen) closeInfoPanel();
         else openInfoPanel();
-      } else {
+      } else if (e.key === "Escape") {
         if (controlsOpen) closeControlsPanel();
         else openControlsPanel();
+      } else if (e.key.toLowerCase() === "m") {
+        toggleAudioMute("music");
+      } else if (e.key.toLowerCase() === "n") {
+        toggleAudioMute("sfx");
+      } else if (e.key.toLowerCase() === "y") {
+        displayRedPinkZones = !displayRedPinkZones;
+        if (displayZonesToggle) displayZonesToggle.checked = displayRedPinkZones;
+        saveDisplaySettings();
+      } else if (e.key.toLowerCase() === "t") {
+        setTargetDisplayAll(["1", "2", "3", "4"].every((ghostId) => targetDisplayPerGhost[ghostId]) ? false : true);
       }
     }
+    return;
+  }
+  // While a panel is open, scroll keys scroll the focused panel body
+  // natively instead of steering the (paused) player: do not
+  // preventDefault or buffer them. Focus is moved into the panel body
+  // on open (see openOverlayPanel), so the browser scrolls that body.
+  if ((e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight" ||
+       e.key === "PageUp" || e.key === "PageDown" || e.key === "Home" || e.key === "End") &&
+      (panelIsOpen("info-panel") || panelIsOpen("controls-panel"))) {
     return;
   }
   // Secret "iddqd" toggle: last 5 single-char keys (case-insensitive,
@@ -146,8 +196,8 @@ function onKey(e) {
     cheatBuf = (cheatBuf + e.key.toLowerCase()).slice(-5);
     if (cheatBuf === "iddqd") {
       cheatBuf = "";
-      const infoOpen = document.getElementById("info-panel").classList.contains("open");
-      const controlsOpen = document.getElementById("controls-panel").classList.contains("open");
+      const infoOpen = panelIsOpen("info-panel");
+      const controlsOpen = panelIsOpen("controls-panel");
       if ((game.state === "playing" || game.state === "paused") && !infoOpen && !controlsOpen) {
         godMode = !godMode;
         saveGodMode();
@@ -160,7 +210,9 @@ function onKey(e) {
   // Contract: any direction key starts the game from the start state.
   if (game.state === "start") startGame();
   if (e.repeat) return; // ignore auto-repeat
-  heldDirs.push(dir);
+  // Copy {dr, dc} so heldDirs/inputBuffer never alias the shared KEY_DIRS
+  // entries (callers must not mutate them).
+  heldDirs.push({ key: e.key, dir: { dr: dir.dr, dc: dir.dc }, at: performance.now() });
   // 1-step input buffer (player only): a press that is not immediately
   // applicable is buffered (latest press wins) and applied at the next tile
   // center if open there. A press that IS immediately applicable commits
@@ -168,52 +220,100 @@ function onKey(e) {
   if (isDirImmediatelyApplicable(dir)) {
     inputBuffer = null;
   } else {
-    inputBuffer = dir;
+    inputBuffer = { dr: dir.dr, dc: dir.dc, at: performance.now() };
   }
 }
 
 function onKeyUp(e) {
-  const dir = KEY_DIRS[e.key];
-  if (!dir) return;
-  // Remove the most recent matching held direction.
+  // Space is handled on keydown (onKey); preventDefault here stops a
+  // focused button from activating on keyup (see the blur in onKey).
+  if (e.key === " " || e.code === "Space") {
+    e.preventDefault();
+    return;
+  }
+  // Remove the entry for this exact key (not by direction: WASD and
+  // arrow aliases share directions, so a direction match could remove
+  // the wrong alias entry).
   for (let i = heldDirs.length - 1; i >= 0; i--) {
-    if (heldDirs[i].dr === dir.dr && heldDirs[i].dc === dir.dc) {
+    if (heldDirs[i].key === e.key) {
       heldDirs.splice(i, 1);
       break;
     }
   }
 }
 
-// Floating virtual joystick (touch/pointer): touching down on the canvas
-// while playing sets a temporary anchor; dragging past the deadzone
-// registers each axis independently (an axis is active at JOYSTICK_AXIS_PX
-// displacement, total displacement at JOYSTICK_DEADZONE_PX), so a diagonal
-// drag holds both axes. Intent is re-evaluated per frame from the held
-// h/v (joystickCandidates), not fed into inputBuffer. Rolling the thumb
-// around the anchor changes axes without re-touching. Single active
-// pointer only; a second finger is ignored. The DOM indicator (base
-// plate + stick + knob) shows the anchor and clamped displacement.
-const JOYSTICK_DEADZONE_PX = 24;
-const JOYSTICK_AXIS_PX = 12;
-const JOYSTICK_TRAVEL_PX = 48;
+// Floating virtual joystick (touch/pointer): touching down anywhere in
+// .game-shell while playing sets a temporary anchor (on-canvas or off);
+// dragging past the scaled deadzone registers each axis independently
+// (an axis is active at the scaled axis threshold, total displacement
+// at the scaled deadzone), so a diagonal drag holds both axes. Intent
+// is re-evaluated per frame from the held h/v (joystickCandidates),
+// never buffered while held; rolling the thumb around the anchor changes
+// axes without re-touching. On pointerup the last selected direction
+// (joystickCandidates[0]) is captured into swipeBuffer for 5 tile
+// centers, then endJoystick discards the live intent. Single active
+// pointer only; a second finger is
+// ignored. Down on a button or inside an open panel is excluded.
+// The DOM indicator (base plate + stick + knob) is centered on the
+// ghost-house pen (fixed display anchor, joystickDisplayAnchor) and
+// shows the selected direction (first joystickCandidates entry),
+// eased per frame toward that direction's travel offset (0,0 / dim
+// when none). The touch anchor still drives displacement only.
+// Thresholds scale with the canvas CSS width (joystickScale(), fallback
+// 672): deadzone 0.035x, axis 0.018x, travel 0.072x — i.e. 24/12/48 px
+// at 672 px.
+function joystickScale() {
+  const fitW = gameAreaEl ? gameAreaEl.clientWidth : 0;
+  const w = fitW > 0 ? fitW : 672;
+  return { deadzone: w * 0.035, axis: w * 0.018, travel: w * 0.072 };
+}
 let joystick = null; // { pointerId, anchorX, anchorY, h, v, hMag, vMag } or null
+let displayDx = 0, displayDy = 0; // eased indicator offset, lerped per frame
+let joystickRafId = null; // requestAnimationFrame id for the display tick, or null
 
 const joystickBaseEl = document.getElementById("joystick-base");
 const joystickStickEl = document.getElementById("joystick-stick");
 const joystickKnobEl = document.getElementById("joystick-knob");
 const gameAreaEl = document.getElementById("game-area");
+const shellEl = document.querySelector(".game-shell");
+// True when a pointer event lands inside an open info/controls panel.
+function inOpenPanel(e) {
+  return !!(e.target && e.target.closest &&
+    e.target.closest(".info-panel.open, .controls-panel.open"));
+}
+
+// Fixed display anchor for the indicator base: the center of the
+// walls encircling the ghost-house pen (houseSet bounds), in
+// native px converted to #game-area CSS px. Falls back to the
+// touch point (fallbackX/fallbackY, relative to #game-area) when
+// ghostHouse is null or has no houseSet.
+function joystickDisplayAnchor(fallbackX, fallbackY) {
+  if (!ghostHouse || !ghostHouse.houseSet || !gameAreaEl || !canvas || !canvas.width || !canvas.height) {
+    return { x: fallbackX, y: fallbackY };
+  }
+  const nativeX = ((ghostHouse.houseSet.minC + ghostHouse.houseSet.maxC) / 2 + 0.5) * CONFIG.NATIVE_TILE;
+  const nativeY = ((ghostHouse.houseSet.minR + ghostHouse.houseSet.maxR) / 2 + 0.5) * CONFIG.NATIVE_TILE;
+  return {
+    x: nativeToCanvasX(nativeX) * (gameAreaEl.clientWidth / canvas.width),
+    y: nativeToCanvasY(nativeY) * (gameAreaEl.clientHeight / canvas.height),
+  };
+}
 
 function positionJoystick(relX, relY, dx, dy) {
   if (!joystickBaseEl || !joystickKnobEl || !gameAreaEl) return;
-  // Base ring: 96 px diameter (2x travel) centred on the anchor.
+  const { travel } = joystickScale();
+  const knobDiameter = travel * 0.83;
+  // Base ring: 2x travel diameter centred on the anchor.
   joystickBaseEl.style.display = "block";
-  joystickBaseEl.style.left = (relX - JOYSTICK_TRAVEL_PX) + "px";
-  joystickBaseEl.style.top = (relY - JOYSTICK_TRAVEL_PX) + "px";
-  // Knob: 40 px circle, displacement clamped to the travel radius.
+  joystickBaseEl.style.width = (2 * travel) + "px";
+  joystickBaseEl.style.height = (2 * travel) + "px";
+  joystickBaseEl.style.left = (relX - travel) + "px";
+  joystickBaseEl.style.top = (relY - travel) + "px";
+  // Knob: 0.83x travel circle, displacement clamped to the travel radius.
   const dist = Math.hypot(dx, dy);
   let kx = dx, ky = dy;
-  if (dist > JOYSTICK_TRAVEL_PX) {
-    const scale = JOYSTICK_TRAVEL_PX / dist;
+  if (dist > travel) {
+    const scale = travel / dist;
     kx = dx * scale;
     ky = dy * scale;
   }
@@ -227,12 +327,40 @@ function positionJoystick(relX, relY, dx, dy) {
     joystickStickEl.style.transform = "rotate(" + (Math.atan2(ky, kx) * 180 / Math.PI) + "deg)";
   }
   joystickKnobEl.style.display = "block";
-  joystickKnobEl.style.left = (relX + kx - 20) + "px";
-  joystickKnobEl.style.top = (relY + ky - 20) + "px";
-  joystickKnobEl.classList.toggle("dim", !joystick.h && !joystick.v);
+  joystickKnobEl.style.width = knobDiameter + "px";
+  joystickKnobEl.style.height = knobDiameter + "px";
+  joystickKnobEl.style.left = (relX + kx - knobDiameter / 2) + "px";
+  joystickKnobEl.style.top = (relY + ky - knobDiameter / 2) + "px";
+  // Dim when no direction is selected (first joystickCandidates entry).
+  joystickKnobEl.classList.toggle("dim", !joystickCandidates(player ? player.dir : null)[0]);
+}
+
+// Per-frame display tick: target is the selected direction's travel
+// offset (or (0,0) when none), eased by lerping displayDx/displayDy
+// toward it; rendering goes through positionJoystick only.
+function tickJoystickDisplay() {
+  if (!joystick) return;
+  const selected = joystickCandidates(player ? player.dir : null)[0];
+  const { travel } = joystickScale();
+  const targetDx = selected ? travel * selected.dc : 0;
+  const targetDy = selected ? travel * selected.dr : 0;
+  displayDx += (targetDx - displayDx) * 0.2;
+  displayDy += (targetDy - displayDy) * 0.2;
+  if (gameAreaEl) {
+    const rect = gameAreaEl.getBoundingClientRect();
+    const anchor = joystickDisplayAnchor(joystick.anchorX - rect.left, joystick.anchorY - rect.top);
+    positionJoystick(anchor.x, anchor.y, displayDx, displayDy);
+  }
+  joystickRafId = requestAnimationFrame(tickJoystickDisplay);
 }
 
 function endJoystick() {
+  if (joystickRafId !== null) {
+    cancelAnimationFrame(joystickRafId);
+    joystickRafId = null;
+  }
+  displayDx = 0;
+  displayDy = 0;
   joystick = null;
   if (joystickBaseEl) joystickBaseEl.style.display = "none";
   if (joystickStickEl) joystickStickEl.style.display = "none";
@@ -244,11 +372,20 @@ function endJoystick() {
 
 function onJoystickDown(e) {
   if (game.state !== "playing" || joystick) return;
+  if (e.target && e.target.closest && e.target.closest("button")) return;
+  if (inOpenPanel(e)) return;
   joystick = { pointerId: e.pointerId, anchorX: e.clientX, anchorY: e.clientY, h: null, v: null, hMag: 0, vMag: 0 };
-  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic/non-active pointer */ }
+  displayDx = 0;
+  displayDy = 0;
+  joystickRafId = requestAnimationFrame(tickJoystickDisplay);
+  try {
+    if (shellEl) shellEl.setPointerCapture(e.pointerId);
+    else if (canvas) canvas.setPointerCapture(e.pointerId);
+  } catch (err) { /* synthetic/non-active pointer */ }
   if (gameAreaEl) {
     const rect = gameAreaEl.getBoundingClientRect();
-    positionJoystick(e.clientX - rect.left, e.clientY - rect.top, 0, 0);
+    const anchor = joystickDisplayAnchor(e.clientX - rect.left, e.clientY - rect.top);
+    positionJoystick(anchor.x, anchor.y, 0, 0);
   }
 }
 
@@ -257,32 +394,157 @@ function onJoystickMove(e) {
   if (game.state !== "playing") { endJoystick(); return; }
   const dx = e.clientX - joystick.anchorX;
   const dy = e.clientY - joystick.anchorY;
-  if (Math.hypot(dx, dy) >= JOYSTICK_DEADZONE_PX) {
-    // Each axis independently: active at JOYSTICK_AXIS_PX displacement.
-    joystick.h = Math.abs(dx) >= JOYSTICK_AXIS_PX
+  // Magnitudes always track displacement. Past the deadzone each axis
+  // registers independently at the axis threshold (null when below
+  // it); inside the deadzone the previous h/v are kept. Intent is
+  // re-evaluated per frame from h/v (joystickCandidates), never
+  // buffered.
+  joystick.hMag = Math.abs(dx);
+  joystick.vMag = Math.abs(dy);
+  if (Math.hypot(dx, dy) >= joystickScale().deadzone) {
+    const { axis } = joystickScale();
+    joystick.h = Math.abs(dx) >= axis
       ? (dx < 0 ? { dr: 0, dc: -1 } : { dr: 0, dc: 1 }) : null;
-    joystick.hMag = Math.abs(dx);
-    joystick.v = Math.abs(dy) >= JOYSTICK_AXIS_PX
+    joystick.v = Math.abs(dy) >= axis
       ? (dy < 0 ? { dr: -1, dc: 0 } : { dr: 1, dc: 0 }) : null;
-    joystick.vMag = Math.abs(dy);
   }
-  // Inside the deadzone keep previous h/v (no change); knob still tracks thumb.
-  if (gameAreaEl) {
-    const rect = gameAreaEl.getBoundingClientRect();
-    positionJoystick(joystick.anchorX - rect.left, joystick.anchorY - rect.top, dx, dy);
-  }
+  // Rendering is done by the per-frame display tick (eased selected
+  // direction), not from the raw displacement.
 }
 
 function onJoystickUp(e) {
   if (!joystick || e.pointerId !== joystick.pointerId) return;
+  // Capture the last selected direction before clearing the live intent:
+  // the buffer then survives exactly 5 tile centers after release.
+  const selected = joystickCandidates(player ? player.dir : null)[0];
+  if (selected) {
+    swipeBuffer = { dr: selected.dr, dc: selected.dc, at: performance.now(), tilesLeft: 5 };
+  }
   endJoystick();
 }
 
-if (canvas) {
-  canvas.addEventListener("pointerdown", onJoystickDown);
-  canvas.addEventListener("pointermove", onJoystickMove);
-  canvas.addEventListener("pointerup", onJoystickUp);
-  canvas.addEventListener("pointercancel", onJoystickUp);
+if (shellEl) {
+  shellEl.addEventListener("pointerdown", onJoystickDown);
+  shellEl.addEventListener("pointermove", onJoystickMove);
+  shellEl.addEventListener("pointerup", onJoystickUp);
+  shellEl.addEventListener("pointercancel", onJoystickUp);
+}
+// Suppress long-press / right-click context menus on the canvas area only,
+// so a held touch does not pop a menu; the rest of the page is unaffected.
+if (canvas) canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+if (gameAreaEl) gameAreaEl.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// Tap-rhythm godmode ("shave and a haircut, two bits"): 7 taps
+// in the beat's durations — quarter, two eighths, quarter,
+// quarter, 2-beat rest, quarter, quarter ("hair" and "cut"
+// are separate notes). Tap-only (no drag), any pointer type,
+// anywhere in .game-shell (pause-overlay taps outside the
+// pause button count). A tap is a pointerdown/pointerup by
+// the same pointer within 350 ms with <= 12 px displacement;
+// any pointermove beyond 12 px makes it a drag. Gaps are
+// measured from the previous tap's pointerup time. The first
+// gap sets the tempo (a quarter beat, 80–1200 ms); the
+// remaining gaps must match, within 0.6x–1.45x, the expected
+// ratios of that gap: eighth, eighth, quarter, 3 quarters
+// (quarter + 2-beat rest), quarter. A gap outside tolerance
+// resets, with the latest tap restarting as tap 1. On a
+// complete match, the same gating as iddqd applies
+// (playing/paused, no panel open); the god face in
+// drawPlayer() remains the sole feedback.
+const TAP_MAX_DURATION_MS = 350;
+const TAP_MAX_DISPLACEMENT_PX = 12;
+const TAP_FIRST_GAP_MIN_MS = 80;
+const TAP_FIRST_GAP_MAX_MS = 1200;
+const TAP_EXPECTED_RATIOS = [0.5, 0.5, 1, 3, 1]; // gaps 2..6, in units of the first gap
+const TAP_RATIO_MIN = 0.6;
+const TAP_RATIO_MAX = 1.45;
+let tapPointerId = null; // pointer currently holding a pending tap, or null
+let tapDownX = 0, tapDownY = 0, tapDownTime = 0, tapDragged = false;
+let tapCount = 0; // taps recorded in the current sequence (0..6)
+let tapLastUpTime = 0; // pointerup time of the previous recorded tap
+let tapFirstGap = 0; // first gap (quarter beat) anchoring the tempo, or 0
+
+function recordTap(upTime) {
+  if (tapCount === 0) {
+    tapCount = 1;
+  } else if (tapCount === 1) {
+    const gap = upTime - tapLastUpTime;
+    if (gap < TAP_FIRST_GAP_MIN_MS || gap > TAP_FIRST_GAP_MAX_MS) {
+      tapCount = 1; // implausible tempo: latest tap restarts as tap 1
+      tapFirstGap = 0;
+    } else {
+      tapFirstGap = gap;
+      tapCount = 2;
+    }
+  } else {
+    const gap = upTime - tapLastUpTime;
+    const expected = TAP_EXPECTED_RATIOS[tapCount - 2] * tapFirstGap;
+    if (gap < expected * TAP_RATIO_MIN || gap > expected * TAP_RATIO_MAX) {
+      tapCount = 1; // wrong ratio: latest tap restarts as tap 1
+      tapFirstGap = 0;
+    } else if (tapCount === 6) {
+      tapCount = 0;
+      tapFirstGap = 0;
+      tapLastUpTime = 0;
+      toggleGodModeByTap();
+      return;
+    } else {
+      tapCount += 1;
+    }
+  }
+  tapLastUpTime = upTime;
+}
+
+function toggleGodModeByTap() {
+  const infoOpen = panelIsOpen("info-panel");
+  const controlsOpen = panelIsOpen("controls-panel");
+  if ((game.state === "playing" || game.state === "paused") && !infoOpen && !controlsOpen) {
+    godMode = !godMode;
+    saveGodMode();
+  }
+}
+
+function onTapDown(e) {
+  if (tapPointerId !== null) return; // second pointer ignored
+  if (e.target && e.target.closest && e.target.closest("button")) return;
+  if (inOpenPanel(e)) return;
+  tapPointerId = e.pointerId;
+  tapDownX = e.clientX;
+  tapDownY = e.clientY;
+  tapDownTime = e.timeStamp;
+  tapDragged = false;
+}
+
+function onTapMove(e) {
+  if (tapPointerId === null || e.pointerId !== tapPointerId) return;
+  if (Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > TAP_MAX_DISPLACEMENT_PX) {
+    tapDragged = true;
+  }
+}
+
+function onTapUp(e) {
+  if (tapPointerId === null || e.pointerId !== tapPointerId) return;
+  tapPointerId = null;
+  if (tapDragged ||
+      e.timeStamp - tapDownTime > TAP_MAX_DURATION_MS ||
+      Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > TAP_MAX_DISPLACEMENT_PX) {
+    return; // drag or held press, not a tap
+  }
+  recordTap(e.timeStamp);
+}
+
+function onTapCancel(e) {
+  if (tapPointerId !== null && e.pointerId === tapPointerId) {
+    tapPointerId = null;
+    tapDragged = false;
+  }
+}
+
+if (shellEl) {
+  shellEl.addEventListener("pointerdown", onTapDown);
+  shellEl.addEventListener("pointermove", onTapMove);
+  shellEl.addEventListener("pointerup", onTapUp);
+  shellEl.addEventListener("pointercancel", onTapCancel);
 }
 
 // Populate the Level dropdown: options 1..256, value = the level number.
@@ -303,11 +565,12 @@ function populateLevelSelect(selectedLevel) {
 // a history entry (replaceState, so advancing levels does not spam history).
 // The `map` param is gone: the level number is the only key.
 function updateQueryString() {
-  const params = new URLSearchParams();
-  params.set("mode", game.mapMode);
-  params.set("level", game.level);
-  const url = window.location.pathname + "?" + params.toString();
-  history.replaceState(null, "", url);
+  // Preserve any other query params and the #fragment: only mode/level
+  // are set, on the current URL.
+  const url = new URL(window.location.href);
+  url.searchParams.set("mode", game.mapMode);
+  url.searchParams.set("level", game.level);
+  history.replaceState(null, "", url.href);
 }
 
 // Keep the Level dropdown and the URL querystring in sync with the current
@@ -369,6 +632,7 @@ async function onMapModeChange() {
     loadLevel(1); // level 1 of the new map mode's pool
     resetGame();
     syncLevelControls();
+    if (typeof window.rebuildSchedule === "function") window.rebuildSchedule();
   } finally {
     sel.disabled = false;
   }
@@ -403,6 +667,17 @@ function openOverlayPanel(panelId, btnId) {
   panel.setAttribute("aria-hidden", "false");
   btn.setAttribute("aria-expanded", "true");
   if (game.state === "playing") pauseGame();
+  // Focus the panel's scrollable body so PageUp/PageDown and arrow keys
+  // scroll it natively (onKey lets those keys through while a panel
+  // is open). Focus follows purpose: the panel, not the canvas.
+  // Deferred 300 ms: the panel transitions visibility over 300 ms
+  // (style.css), and focus() on a still-hidden body is rejected.
+  // Guarded on the panel still being open, so a quick close does
+  // not focus a hidden body.
+  const body = document.getElementById(panelId === "info-panel" ? "info-panel-body" : "controls-panel-body");
+  setTimeout(() => {
+    if (panel.classList.contains("open") && body && body.focus) body.focus();
+  }, 300);
 }
 function closeOverlayPanel(panelId, btnId) {
   const panel = document.getElementById(panelId);
@@ -411,6 +686,15 @@ function closeOverlayPanel(panelId, btnId) {
   panel.classList.remove("open");
   panel.setAttribute("aria-hidden", "true");
   btn.setAttribute("aria-expanded", "false");
+  // Closing leaves the game paused (resume only via Space or the
+  // pause button), as before.
+  // Return focus to the game canvas if focus was inside the panel,
+  // so scrolling/keys go back to the game instead of staying in the
+  // (now hidden) panel.
+  if (panel.contains(document.activeElement)) {
+    const canvasEl = document.getElementById("game");
+    if (canvasEl && canvasEl.focus) canvasEl.focus();
+  }
 }
 function openInfoPanel() { openOverlayPanel("info-panel", "info-btn"); }
 function closeInfoPanel() { closeOverlayPanel("info-panel", "info-btn"); }
@@ -422,14 +706,14 @@ function closeControlsPanel() { closeOverlayPanel("controls-panel", "controls-bt
   const controlsBtn = document.getElementById("controls-btn");
   const controlsClose = document.getElementById("controls-close");
   if (infoBtn) infoBtn.addEventListener("click", () => {
-    document.getElementById("info-panel").classList.contains("open") ? closeInfoPanel() : openInfoPanel();
+    panelIsOpen("info-panel") ? closeInfoPanel() : openInfoPanel();
     infoBtn.blur(); // keep Space from re-activating the button on keyup
   });
   if (infoClose) infoClose.addEventListener("click", closeInfoPanel);
   const infoCloseBottom = document.getElementById("panel-close-bottom");
   if (infoCloseBottom) infoCloseBottom.addEventListener("click", closeInfoPanel);
   if (controlsBtn) controlsBtn.addEventListener("click", () => {
-    document.getElementById("controls-panel").classList.contains("open") ? closeControlsPanel() : openControlsPanel();
+    panelIsOpen("controls-panel") ? closeControlsPanel() : openControlsPanel();
     controlsBtn.blur(); // keep Space from re-activating the button on keyup
   });
   if (controlsClose) controlsClose.addEventListener("click", closeControlsPanel);
@@ -475,6 +759,20 @@ function syncAudioRow(kind) {
     }
   }
 }
+// Toggle a bus's muted flag (mute button clicks and the M / N keys).
+function toggleAudioMute(kind) {
+  if (kind === "music") audioSettings.musicMuted = !audioSettings.musicMuted;
+  else audioSettings.sfxMuted = !audioSettings.sfxMuted;
+  syncAudioRow(kind);
+  audioApplyGains();
+  saveAudioSettings();
+  audioSyncDebug();
+  if (kind === "sfx" && !audioSettings.sfxMuted) audioSyncLoopsFromState();
+  if (kind === "music" && !audioSettings.musicMuted && game.state === "playing") {
+    if (musicPaused) audioResumeMusic();
+    else if (!musicPlaying) audioStartMusic();
+  }
+}
 function wireAudioRow(kind) {
   const slider = document.getElementById(kind + "-volume");
   const pct = document.getElementById(kind + "-volume-pct");
@@ -490,15 +788,7 @@ function wireAudioRow(kind) {
     });
   }
   if (btn) {
-    btn.addEventListener("click", () => {
-      if (kind === "music") audioSettings.musicMuted = !audioSettings.musicMuted;
-      else audioSettings.sfxMuted = !audioSettings.sfxMuted;
-      syncAudioRow(kind);
-      audioApplyGains();
-      saveAudioSettings();
-      audioSyncDebug();
-      if (kind === "sfx" && !audioSettings.sfxMuted) audioSyncLoopsFromState();
-    });
+    btn.addEventListener("click", () => toggleAudioMute(kind));
   }
 }
 wireAudioRow("music");
@@ -524,15 +814,21 @@ for (const id of ["1", "2", "3", "4"]) {
     });
   }
 }
+// Bulk-set every ghost's target display and sync the checkboxes
+// (the All switch and the T key).
+function setTargetDisplayAll(value) {
+  targetDisplayAll = value;
+  for (const id of ["1", "2", "3", "4"]) {
+    targetDisplayPerGhost[id] = value;
+    const toggle = document.getElementById(`target-display-${id}`);
+    if (toggle) toggle.checked = value;
+  }
+  if (targetDisplayAllToggle) targetDisplayAllToggle.checked = value;
+  saveDisplaySettings();
+}
 if (targetDisplayAllToggle) {
   targetDisplayAllToggle.addEventListener("change", () => {
-    targetDisplayAll = targetDisplayAllToggle.checked;
-    for (const id of ["1", "2", "3", "4"]) {
-      targetDisplayPerGhost[id] = targetDisplayAll;
-      const toggle = document.getElementById(`target-display-${id}`);
-      if (toggle) toggle.checked = targetDisplayAll;
-    }
-    saveDisplaySettings();
+    setTargetDisplayAll(targetDisplayAllToggle.checked);
   });
 }
 
@@ -581,9 +877,10 @@ function restoreDisplaySettings() {
 }
 restoreDisplaySettings();
 
-// God mode persistence: the iddqd toggle saves to localStorage, and
-// main.js calls restoreGodMode() after init's resetGame() (which resets
-// godMode to off), so a refresh restores the toggle instead of losing it.
+// God mode persistence: the iddqd toggle saves to localStorage and is
+// never reset by resetGameState() (difficulty/level/restart), so it
+// persists until toggled; main.js calls restoreGodMode() after init's
+// resetGame() to restore the persisted toggle on refresh.
 const GODMODE_KEY = "ghostline-godmode";
 function saveGodMode() {
   try { localStorage.setItem(GODMODE_KEY, JSON.stringify({ godMode })); }

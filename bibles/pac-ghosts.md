@@ -139,7 +139,7 @@ Most complex scheme.
   **resurrected** and exits to chase again.
 - **Blinky**, when revived, "immediately turns around to leave" (he starts
   outside, so his eyes return to the door and he exits at once).
-- **Eyes speed:** commonly **2x normal**.
+- **Eyes speed:** flat **15 tiles/s** (constant, level-independent).
 
 ## House re-entry rule
 

@@ -12,11 +12,11 @@ function loop(time) {
   requestAnimationFrame(loop);
 }
 
-// Per-level scatter/chase cycle (dossier, seconds). The first two scatters
+// The 80s scatter/chase cycle (dossier, seconds). The first two scatters
 // are 7 s on L1-4 and 5 s on L5+; the 3rd chase is 20 s on L1, balloons
 // to 1033 s (L2-4) / 1037 s (L5+); the 4th scatter is 1/60 s on all
 // levels (a plain reversal). After the last phase, chase forever.
-function modeCycleForLevel(level) {
+function cycleForLevel(level) {
   const scatter12 = level <= 4 ? 7 : 5;
   const chase3 = level === 1 ? 20 : level <= 4 ? 1033 : 1037;
   const scatter4 = 1 / 60;
@@ -31,7 +31,8 @@ function modeCycleForLevel(level) {
   ];
 }
 
-// Number of white warning flashes for a level (0 = none, L17/L19+).
+// Number of white warning flashes for a level (0 = none: L17 and L19+;
+// L18 still flashes 3 times).
 function flashesForLevel(level) {
   const f = CONFIG.FRIGHTENED_FLASHES;
   return level <= f.length ? f[level - 1] : 0;
@@ -41,7 +42,7 @@ function flashesForLevel(level) {
 // post-death round) starts in scatter.
 function startModeCycle() {
   modeIndex = 0;
-  modeCycle = modeCycleForLevel(game.level);
+  modeCycle = cycleForLevel(game.level);
   game.mode = modeCycle[0].mode;
   modeTimer = modeCycle[0].dur;
 }
@@ -55,25 +56,27 @@ function updateModeTimer(step) {
   if (modeTimer > 0) return;
   modeTimer = 0;
   modeIndex++;
-  if (modeIndex < modeCycle.length) {
-    const newMode = modeCycle[modeIndex].mode;
-    if (newMode !== game.mode) {
-      // B6 (G20): staggered scatter<->chase reversal — each free (non-house,
-      // non-eyes) ghost that is moving obeys a 180-degree reversal only when
-      // it enters its next tile (consumed in updateGhost). In-house ghosts
-      // are unaffected (they always exit left).
-      for (const g of game.entities) {
-        if (
-          g.type === "ghost" && !g.inHouse && g.state !== "eyes" &&
-          (g.dir.dr !== 0 || g.dir.dc !== 0)
-        ) {
-          g.pendingReverse = true;
-        }
+  // The phase after the last one is chase forever (no duration): the
+  // terminal 1/60 s scatter still flips the mode and issues the same
+  // reversal as any other scatter<->chase change.
+  const newMode = modeIndex < modeCycle.length ? modeCycle[modeIndex].mode : "chase";
+  if (newMode !== game.mode) {
+    // B6 (G20): staggered scatter<->chase reversal — each free (non-house,
+    // non-eyes) ghost that is moving obeys a 180-degree reversal only when
+    // it enters its next tile (consumed in updateGhost). In-house ghosts
+    // are unaffected (they always exit left).
+    for (const g of game.entities) {
+      if (
+        g.type === "ghost" && !g.inHouse && g.state !== "eyes" &&
+        (g.dir.dr !== 0 || g.dir.dc !== 0)
+      ) {
+        g.pendingReverse = true;
+        g.pendingDir = null; // forced reversal discards the pending decision
       }
     }
-    game.mode = newMode;
-    modeTimer = modeCycle[modeIndex].dur;
   }
+  game.mode = newMode;
+  if (modeIndex < modeCycle.length) modeTimer = modeCycle[modeIndex].dur;
 }
 
 function pauseGame() {
@@ -87,18 +90,46 @@ function pauseGame() {
 
 function resumeGame() {
   if (game.state !== "paused") return;
+  game.state = "playing"; // before audioSyncLoopsFromState: it gates on state === 'playing'
   audioResumeMusic();
   audioSyncLoopsFromState();
   const overlay = document.getElementById("pause-overlay");
   if (overlay) overlay.classList.add("hidden");
-  game.state = "playing";
+  nudgeAddressBarHide(); // JS-only scroll: re-hide the mobile address bar on resume
+}
+
+// Advance render-only popup/burst/flash ages by one sim step. Called in
+// update() after the paused check, so popups freeze on pause like
+// ghostEatPause/deathPause/readyTimer, and keep running during the
+// death/ready/level-clear freezes (sim steps still tick). Expiry
+// (nulling) lives here, not in render draw functions.
+function advanceRenderAnims(step) {
+  if (ghostEatAnim) {
+    ghostEatAnim.age += step;
+    if (ghostEatAnim.age > CONFIG.GHOST_EATEN_PAUSE) ghostEatAnim = null;
+  }
+  if (fruitScore) {
+    fruitScore.age += step;
+    if (fruitScore.age > CONFIG.FRUIT_SCORE_TIME) fruitScore = null;
+  }
+  if (fruitBurst) {
+    fruitBurst.age += step;
+    if (fruitBurst.age > 0.7) fruitBurst = null;
+  }
+  if (levelClearFlash) {
+    levelClearFlash.age += step;
+    if (levelClearFlash.age >= 1.3) levelClearFlash = null;
+  }
 }
 
 function update(step) {
   // Paused: no simulation — timer countdowns (ready/death/ghost-eat) and
-  // ghost/player updates are all frozen. Resume continues from where it
-  // left off (sub-animations freeze while paused — acceptable v1).
+  // ghost/player updates are all frozen, and render-only popup ages
+  // (advanceRenderAnims) are frozen too. Resume continues from where it
+  // left off. Wall-clock ambient anims (fruit bob, in-house bob, garble
+  // flicker) still run while paused — visual-only, documented v1.
   if (game.state === "paused") return;
+  advanceRenderAnims(step);
   // Contact freeze: the player + ghosts are frozen (but still visible) at the
   // moment of contact for ~1 s before the death animation begins.
   if (deathContact > 0) {
@@ -168,7 +199,7 @@ function update(step) {
       // begins moving as soon as the ghosts start. Input during READY!
       // (held direction or buffer) takes precedence instead.
       if (player && player.dir.dr === 0 && player.dir.dc === 0 &&
-          !desiredDir() && !inputBuffer &&
+          !desiredDir() && !inputBuffer && !swipeBuffer &&
           (isFloor(tileOfY(player.y), tileOfX(player.x) - 1) ||
            isTunnelExit(tileOfY(player.y), tileOfX(player.x) - 1))) {
         player.dir = { dr: 0, dc: -1 };
@@ -227,13 +258,14 @@ async function init() {
   }
 
   // Populate the UI controls.
-  document.getElementById("mapmode-select").value = diff;
+  const mapModeSel = document.getElementById("mapmode-select");
+  if (mapModeSel) mapModeSel.value = diff;
   applyGameSpeedDefault(diff);
   populateLevelSelect(level);
 
   loadLevel(level); // applies the map for the starting level
   resetGame();
-  restoreGodMode(); // resetGame cleared godMode; restore the persisted toggle
+  restoreGodMode(); // restore the persisted godMode toggle (resets do not clear it)
 
   // Reflect the loaded map mode + level in the address bar (also
   // normalizes a missing/invalid querystring to the actual defaults).
@@ -242,6 +274,14 @@ async function init() {
   // Wire up events.
   window.addEventListener("keydown", onKey);
   window.addEventListener("keyup", onKeyUp);
+  // Hidden tab / window blur: pause a playing game (audio pauses via
+  // pauseGame()); resume only via the usual pause button / Space.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && game.state === "playing") pauseGame();
+  });
+  window.addEventListener("blur", () => {
+    if (game.state === "playing") pauseGame();
+  });
   const startBtn = document.getElementById("start-btn");
   if (startBtn) startBtn.addEventListener("click", startGame);
   const restartBtn = document.getElementById("restart-btn");
@@ -260,6 +300,23 @@ async function init() {
   requestAnimationFrame(loop);
 }
 
-init().catch((err) => {
+// Boot failure (e.g. map fetch failed): show a visible error in the start
+// overlay with a Retry button instead of failing silently.
+function showBootError(err) {
   console.error("GHOSTLINE failed to boot:", err);
-});
+  const overlay = document.getElementById("start-overlay");
+  if (!overlay) return;
+  const title = overlay.querySelector(".overlay-title");
+  const subtitle = overlay.querySelector(".overlay-subtitle");
+  const startBtn = document.getElementById("start-btn");
+  if (title) title.textContent = "Failed to load";
+  if (subtitle) {
+    subtitle.textContent = "The map data could not be loaded. Please retry.";
+  }
+  if (startBtn) {
+    startBtn.textContent = "Retry";
+    startBtn.addEventListener("click", () => location.reload());
+  }
+}
+
+init().catch(showBootError);

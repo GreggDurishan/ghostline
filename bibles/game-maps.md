@@ -23,31 +23,41 @@
 
 - `mapgen.js` (`generateMap`) builds each map on the left half; mirroring
   is `setTile` in `getTiles` only (writes both halves). Later `out`-grid
-  passes (editor, pillar revert, top/bottom tunnel repair) write the full
-  grid, with the top/bottom repair explicitly un-mirrored.
-  `gen-batch.js` drives generation in batches (default 20; the shipped
-  pools hold 256 maps per tier), each with
+  passes (dead-end/pillar repair, R10 enforcement, house-ring erase,
+  pillar revert) write the full grid.
+  `gen-batch.js` drives generation in batches (the shipped pools hold 256
+  maps per tier), validating rows/cols/count (integer, cols even, minima)
+  before generating and logging the final grid dims; each map has
   `notes: { fruit_spawns: [] }`.
 - Ghost house: the verbatim 10 × 7 fragment (10 wide, `###DD###` door row)
   embedded exactly once, not on edge tiles (`houseXOf` / `houseYOf`).
   Player start: the `PP` pair at row `subrows - 8`, columns
   `houseXOf() + 4` / `+ 5` (the door centerline).
 - `generateMap` retries (up to 2000 attempts) until the largest interior
-  wallgroup is ≤ **32** (`WALLGROUP_BUDGET`) with zero internal dead-end / 2×2
-  defects and a floor reachable from the `PP` pair.
+  wallgroup is ≤ **32** (`WALLGROUP_BUDGET`), zero internal dead-end / 2×2
+  defects, and `gatePass` accepts the grid: full end checks **R1–R6,
+  R8–R12** on the output grid (house verbatim once, full connectivity from
+  the `PP` pair and house interior from `DD`, turnless-run cap
+  `ceil(min(grid rows, grid cols) / 3)`). Suspended R7/R13/R14 stay
+  stats-only. R5 is vacuous in `gatePass`: the gate takes only the grid,
+  with no `fruit_spawns` data.
 - House clearing: the anchor write (`setTile(i, y, ' ')`) is unconditional
   before the walk; the walk itself erases `.` only (never `o`) outward
   from the house's top, bottom, and sides along columns/rows until the
-  first non-`.` tile, plus a post-editor 1-tile ring erase around the
+  first non-`.` tile, plus a post-repair 1-tile ring erase around the
   house bounding box (`.` → `' '` only, interior excluded).
 - Checker (`rules-check.js`): active gates **R1–R6, R8–R12** (rectangular
-  dims, corner walls, 2×2 wall groups, house verbatim once, fruit-spawn
-  centerline, no diagonal wall touches, no dead-end pockets, connectivity,
+  dims — an empty `maps` array or a short/malformed grid fails R1 rather
+  than passing or throwing; corner walls, 2×2 wall groups, house verbatim
+  once, fruit-spawn centerline, no diagonal wall touches, no dead-end
+  pockets, connectivity — exactly two `P` tiles forming the `PP` pair,
   border ring, turnless-run cap, 1-wide paths). **R7** (tunnel
   pairing/cap/flank) and **R13** (degree shares) are suspended — reported
   as stats only; **R14** (bar-length budgets) is stats only. Wallgroup ≤ 32
-  is reported, not a gate. The `generateMap` gate does not check the house;
-  checker R4 verifies it.
+  is reported, not a checker gate; `generateMap` enforces it and the same
+  R1–R6, R8–R12 checks via `gatePass` (including house R4, exactly two
+  `P` tiles, and full connectivity), so the gate and checker agree on
+  the active rules except R5, which is vacuous in `gatePass`.
 
 ## Grid sizes & tile sizes
 
@@ -67,14 +77,16 @@ Shipped pools all have **4 `o` power pellets** (a top and a bottom
 energizer, each mirrored) — the generator's energizer placement can return a
 null range, so 4 is shipped-verified, not generator-guaranteed — a
 single-`#` border ring (ring 1, wall except at tunnel gaps), and
-**0 U/D pairs** (768 generated + 1 `80s` = 769 maps; L/R pairs 0–2 per
-map). The generator can produce top/bottom tunnels (`topBottomTunnel`
-mouths, un-mirrored repair); the shipped pools happen to have none.
+**0 U/D pairs** (768 generated + 1 `80s` = 769 maps; shipped pools
+have L/R pairs 0–2 per map). The generator is L/R-only: a single L/R
+draw (0–2), redrawn when the draw is 0, so current generation emits
+1–2 L/R pairs; no top/bottom tunnels are generated.
 
-`CONFIG.GRID_ROWS` / `CONFIG.GRID_COLS` / `CONFIG.TILE_SIZE` are set per load
-(`applyMapData`, `maps.js`). The canvas is sized
+`view.GRID_ROWS` / `view.GRID_COLS` / `view.TILE_SIZE` are set per load
+(`applyMapData`, `maps.js`). The canvas is first sized
 `(cols−2) × TILE_SIZE` × `(rows−2) × TILE_SIZE` (`maps.js`) — one
-border tile cropped off each side so the outer wall sits on the canvas edge.
+border tile cropped off each side so the outer wall sits on the canvas edge —
+then `fitCanvas()` resizes it to the viewport at the same aspect.
 
 ## Map file format
 
@@ -128,7 +140,9 @@ Four tile predicates — all return false out-of-range (`maps.js`):
 All derived from the grid at `loadLevel` time; none are stored in the map files.
 
 - **Ghost house** (`deriveGhostHouse`, `maps.js`): the `H` tiles form the
-  interior, the `D` pair is the door (exactly two `D` tiles assumed); the
+  interior, the `D` pair is the door (exactly two `D` tiles and a
+  non-empty `H` interior required — `deriveGhostHouse` returns `null`
+  otherwise, and `applyMapData` throws on a null house); the
   door pair's `colCenter` (border between the two `D` tiles) is the exit
   line. Each ghost gets a fractional start (also the eyes-return point)
   derived from `colCenter` and the house walls' outer edges — no slots
@@ -147,8 +161,8 @@ All derived from the grid at `loadLevel` time; none are stored in the map files.
   below, never by `deriveWallOutlines`.
 - **Tunnels** (`deriveTunnels`, `maps.js`): a row is a tunnel row when
   its leftmost or rightmost tile is not a wall; a column is a tunnel column
-  when its topmost or bottommost tile is not a wall. In the shipped generated
-  pools only rows occur (L/R); no map has a tunnel column (U/D).
+  when its topmost or bottommost tile is not a wall. Generated maps have
+  only tunnel rows (L/R); no U/D tunnel columns are generated.
 - **Border runs** (`deriveBorderRuns`, `maps.js`): classifies every
   canvas-bordering wall tile per side into a drawing category:
   - **C** — a corner tile.
@@ -221,8 +235,9 @@ All derived from the grid at `loadLevel` time; none are stored in the map files.
   tunnel column); fractional in-range coordinates pass through un-floored; if
   the landing tile is a wall the entity **slides** (`entity.sliding = true`).
   Returns `null` for an off-grid step on a non-tunnel line or a step more
-  than one tile off-grid. See `game-movement.md` for the player's
-  wrap/sliding handling.
+  than one tile off-grid. Generated maps have no tunnel columns, so
+  top↔bottom wrap does not occur in generated pools. See `game-movement.md`
+  for the player's wrap/sliding handling.
 
 ## Level → map progression
 
@@ -235,8 +250,8 @@ All derived from the grid at `loadLevel` time; none are stored in the map files.
 `loadLevel` sets `game.level` and `game.mapId`, re-parses the map
 (pellets re-placed), and calls `applyMapData` (`maps.js`) which sets
 the grid dimensions, tile size, canvas size, and all derived sets.
-There is no bounds guard: a level past the pool length indexes
-`currentMaps[level − 1]` and gets `undefined`.
+A level past the pool length indexes `currentMaps[level − 1]` as
+`undefined` and `loadLevel` returns without applying a map.
 
 ## Known divergences from the original
 

@@ -135,4 +135,4 @@ Fright Time (sec) | # of Flashes`
   (speed-up 2 > Pac-Man); later levels trigger earlier (more dots remaining).
   While Elroy, Blinky also chases during scatter periods. After a death, Elroy
   is suspended until Clyde exits the house.
-- **Eyes speed:** commonly **2x normal**.
+- **Eyes speed:** flat **15 tiles/s** (constant, level-independent).

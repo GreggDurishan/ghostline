@@ -11,8 +11,8 @@ speed lookup unless the gamespeed slider override (`gameSpeedScale`,
 
 | Constant | Value | Ref | Notes |
 |----------|-------|-----|-------|
-| `GRID_COLS` / `GRID_ROWS` | 21 / 23 (defaults) | `config.js` | Overwritten per mode by `applyMapData` (`maps.js`) |
-| `TILE_SIZE` | 32 (default) | `config.js` | Overwritten per mode (`maps.js`) |
+| `view.GRID_COLS` / `view.GRID_ROWS` | 21 / 23 (defaults) | `config.js` | Mutable `view` object; overwritten per mode by `applyMapData` (`maps.js`) |
+| `view.TILE_SIZE` | 32 (default) | `config.js` | Mutable `view` object; overwritten per mode (`maps.js`) |
 | `WALL_LINE_WIDTH` | 3 px | `config.js` | Wall outline stroke |
 | `WALL_CORNER_RADIUS` | 0.5 (fraction of a tile) | `config.js` | Rounded wall corners |
 | `CHAR_SIZE` | 1.625 (× `NATIVE_TILE`) | `config.js` | Character diameter = 13 native px — the visible character inside the original's 16×16 sprite (buffer around the edges) |
@@ -77,7 +77,7 @@ not of player speed).
 |----------|-------|-----|-------|
 | `LIVES` | easy 10, medium 5, hard 3, 80s 3 | `config.js` | Starting lives per map mode |
 | `READY_TIME` | 2 s | `config.js` | READY! text at level start / after death |
-| `EXTRA_LIFE_EVERY` | 10,000 | `config.js` | **One-shot per game** — a single extra life on the FIRST crossing of 10,000; `resetGameState` re-arms it |
+| `EXTRA_LIFE_STEP` | 10,000 | `config.js` | **One-shot per game** — a single extra life on the FIRST crossing of 10,000; `resetGameState` re-arms it |
 
 ## Pauses
 

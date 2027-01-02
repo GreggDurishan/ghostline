@@ -25,6 +25,7 @@ let mapAspect = 672 / 736; // aspect of the loaded map's backing dims (fitCanvas
 async function loadMaps(diff) {
   if (mapsCache[diff]) return mapsCache[diff];
   const res = await fetch(MAP_MODES[diff]);
+  if (!res.ok) throw new Error(`Failed to load maps for "${diff}" (${res.status})`);
   const maps = await res.json();
   mapsCache[diff] = maps;
   return maps;
@@ -39,7 +40,7 @@ let pelletRender = new Map();   // render-only: Map "r,c" -> {x, y, c} regular p
 let powerPelletRender = new Map(); // render-only: Map "r,c" -> {x, y, c} power pellet centers, parse order
 let floorTiles = [];          // render-only: [{r, c}] every non-wall tile (floor/house/door), parse order — the drawMaze floor pass (RD4)
 let playerStart = null;       // { x, y } fractional center between the two P tiles
-let ghostStarts = [];         // [{ x, y, id }] fractional ghost starts (derived from the grid)
+let ghostStarts = [];         // ghost ids ("1".."4"); positions live in ghostHouse.starts
 let ghostHouse = null;        // { door: {colCenter,row,minCol,maxCol}, interior: [...], starts: {"1":{x,y},...}, readyCenter: {x,y} } (derived from the grid)
 let wallOutlines = null;      // [{ pts: [{x,y}], closed, corners: [...] }, ...] wall outline polylines (tile-unit lattice points)
 let borderRuns = null;        // { top, bottom, left, right: [{ side, from, to, kind, depth }, ...], corners: {tl,tr,bl,br} } border wallgroup classification: C (corner), B1 (floor inboard), B2 (wall inboard, not tunnel-bordering), B3 (wall inboard, tunnel-bordering)
@@ -51,6 +52,7 @@ let redZones = null;         // Set of "r,c" red-zone tiles: horizontal runs in 
 let scatterCorners = null;    // { "1": {row,col}, ... } derived from the four map corners
 let defaultFruitSpawn = null; // { row, col } the default fruit-spawn tile (the ready! center)
 let fruitSpawns = null;       // [{row,col}, ...] fruit-spawn tiles: [defaultFruitSpawn, ...notes.fruit_spawns]
+const mapDerivedCache = new Map(); // map object -> derived sets (pure from map.grid/notes); parseMap still re-runs per load
 let dotsEaten = 0;            // regular dots eaten this level (resets each level)
 let elroySuspended = false;   // chaser speed-up suspended after a death until Clove (id "4") leaves the house
 // Ghost-house release state (dossier §5): houseReleaseMode is "personal" at
@@ -71,6 +73,23 @@ function parseMap(map) {
   playerStart = null;
   ghostStarts = [];
   ghostHouse = null;
+
+  // Validate before parsing: non-empty array of equal-length row strings
+  // using only the known tile characters; malformed grids throw instead of
+  // silently absorbing ragged rows / unknown chars as floor.
+  if (!Array.isArray(map) || map.length === 0 || typeof map[0] !== "string"
+      || map[0].length === 0) {
+    throw new Error("parseMap: grid must be a non-empty array of non-empty row strings");
+  }
+  const VALID_TILES = new Set(["#", "H", "D", ".", "o", "P", " "]);
+  for (let r = 0; r < map.length; r++) {
+    if (typeof map[r] !== "string" || map[r].length !== map[0].length) {
+      throw new Error(`parseMap: row ${r} is not a string of ${map[0].length} characters`);
+    }
+    for (const ch of map[r]) {
+      if (!VALID_TILES.has(ch)) throw new Error(`parseMap: unknown tile character "${ch}" at row ${r}`);
+    }
+  }
 
   const rows = map.length;
   const cols = map[0].length;
@@ -127,13 +146,13 @@ function parseMap(map) {
 // Player passability: normal floor only. House tiles ('H'/'D') and walls
 // are impassable to the player.
 function isFloor(r, c) {
-  if (r < 0 || r >= CONFIG.GRID_ROWS || c < 0 || c >= CONFIG.GRID_COLS) return false;
+  if (r < 0 || r >= view.GRID_ROWS || c < 0 || c >= view.GRID_COLS) return false;
   return grid[r][c] === "floor";
 }
 
 // Ghost passability: normal floor plus house tiles (interior + door).
 function isGhostFloor(r, c) {
-  if (r < 0 || r >= CONFIG.GRID_ROWS || c < 0 || c >= CONFIG.GRID_COLS) return false;
+  if (r < 0 || r >= view.GRID_ROWS || c < 0 || c >= view.GRID_COLS) return false;
   const t = grid[r][c];
   return t === "floor" || t === "house" || t === "door";
 }
@@ -141,13 +160,13 @@ function isGhostFloor(r, c) {
 // True when the tile is inside the ghost house (interior only; the door is
 // a distinct "door" tile).
 function isHouseTile(r, c) {
-  if (r < 0 || r >= CONFIG.GRID_ROWS || c < 0 || c >= CONFIG.GRID_COLS) return false;
+  if (r < 0 || r >= view.GRID_ROWS || c < 0 || c >= view.GRID_COLS) return false;
   return grid[r][c] === "house";
 }
 
 // True when the tile is the ghost-house door (the "door" tile).
 function isDoorTile(r, c) {
-  if (r < 0 || r >= CONFIG.GRID_ROWS || c < 0 || c >= CONFIG.GRID_COLS) return false;
+  if (r < 0 || r >= view.GRID_ROWS || c < 0 || c >= view.GRID_COLS) return false;
   return grid[r][c] === "door";
 }
 
@@ -169,7 +188,7 @@ function deriveGhostHouse(mapGrid) {
       else if (ch === "H") interior.push({ row: r, col: c });
     }
   }
-  if (doorTiles.length === 0) return null;
+  if (doorTiles.length !== 2 || interior.length === 0) return null;
   // Door colCenter = the border between the two D tiles of the door pair.
   const doorCols = doorTiles.map((t) => t.col).sort((a, b) => a - b);
   const colCenter = (doorCols[0] + doorCols[1]) / 2 + 0.5;
@@ -316,43 +335,67 @@ function deriveRedZones(grid, ghostHouse) {
 function applyMapData(map) {
   const rows = map.grid.length;
   const cols = map.grid[0].length;
-  CONFIG.GRID_ROWS = rows;
-  CONFIG.GRID_COLS = cols;
+  view.GRID_ROWS = rows;
+  view.GRID_COLS = cols;
   // Per-mode tile size so every mode renders at roughly the same pixel size.
-  CONFIG.TILE_SIZE = (CONFIG.TILE_SIZES && CONFIG.TILE_SIZES[game.mapMode]) || 32;
+  view.TILE_SIZE = (view.TILE_SIZES && view.TILE_SIZES[game.mapMode]) || 32;
   // The view crops one border tile off each side so the outer wall lines sit
   // on the canvas edge (a render-only "zoom in"); game logic stays in native
   // coords. See scaleX()/scaleY() and nativeToCanvasX/Y in coords.js.
-  canvas.width = (cols - 2) * CONFIG.TILE_SIZE;
-  canvas.height = (rows - 2) * CONFIG.TILE_SIZE;
+  canvas.width = (cols - 2) * view.TILE_SIZE;
+  canvas.height = (rows - 2) * view.TILE_SIZE;
   mapAspect = canvas.width / canvas.height;
   parseMap(map.grid);
-  ghostHouse = deriveGhostHouse(map.grid);
-  // Ghost starts are the fractional house starts (id 1 Angler, ids 2-4
-  // Lumen/Coral/Clove) — derived from the grid, not read from it.
-  ghostStarts = Object.keys(ghostHouse.starts).map((id) => ({
-    x: ghostHouse.starts[id].x,
-    y: ghostHouse.starts[id].y,
-    id,
-  }));
-  // Tunnels first: the border-run classification needs the tunnel lines.
-  tunnels = deriveTunnels(grid);
-  tunnelZone = deriveTunnelZone(grid, tunnels);
-  redZones = deriveRedZones(grid, ghostHouse);
-  borderRuns = deriveBorderRuns(grid, tunnels);
-  wallOutlines = deriveWallOutlines(grid, ghostHouse.houseSet);
-  borderOutlines = deriveB2BayFills(grid, borderRuns).concat(
-    deriveB3BayFills(grid, borderRuns),
-    deriveBorderOutlines(grid, borderRuns),
-    deriveB2BayLines(grid, borderRuns),
-    deriveB3BayLines(grid, borderRuns),
-  );
-  readyCenter = ghostHouse.readyCenter;
-  // The default fruit spawn is the ready! center tile; map-specified spawns
-  // are additions.
-  defaultFruitSpawn = { row: Math.floor(readyCenter.y), col: Math.floor(readyCenter.x) };
-  fruitSpawns = [defaultFruitSpawn, ...resolveFruitSpawns(map.notes)];
-  scatterCorners = deriveScatterCorners(grid);
+  // Derived sets are pure functions of map.grid/notes: cache per map
+  // object (the 80s map is reused for 256 levels) and restore on hit.
+  // parseMap above still re-places pellets and resets starts every load.
+  let derived = mapDerivedCache.get(map);
+  if (!derived) {
+    ghostHouse = deriveGhostHouse(map.grid);
+    if (!ghostHouse) {
+      throw new Error("Map has no valid ghost house (exactly two D tiles and a non-empty H interior required)");
+    }
+    // Ghost ids in house-start order (id 1 Angler, ids 2-4
+    // Lumen/Coral/Clove) — positions are in ghostHouse.starts.
+    ghostStarts = Object.keys(ghostHouse.starts);
+    // Tunnels first: the border-run classification needs the tunnel lines.
+    tunnels = deriveTunnels(grid);
+    tunnelZone = deriveTunnelZone(grid, tunnels);
+    redZones = deriveRedZones(grid, ghostHouse);
+    borderRuns = deriveBorderRuns(grid, tunnels);
+    wallOutlines = deriveWallOutlines(grid, ghostHouse.houseSet);
+    borderOutlines = deriveBayFills(grid, borderRuns, "B2").concat(
+      deriveBayFills(grid, borderRuns, "B3"),
+      deriveBorderOutlines(grid),
+      deriveBayLines(grid, borderRuns, "B2"),
+      deriveBayLines(grid, borderRuns, "B3"),
+    );
+    readyCenter = ghostHouse.readyCenter;
+    // The default fruit spawn is the ready! center tile; map-specified
+    // spawns are additions.
+    defaultFruitSpawn = { row: Math.floor(readyCenter.y), col: Math.floor(readyCenter.x) };
+    fruitSpawns = [defaultFruitSpawn, ...resolveFruitSpawns(map.notes)];
+    scatterCorners = deriveScatterCorners(grid);
+    derived = {
+      ghostHouse, ghostStarts, tunnels, tunnelZone, redZones, borderRuns,
+      wallOutlines, borderOutlines, readyCenter, defaultFruitSpawn,
+      fruitSpawns, scatterCorners,
+    };
+    mapDerivedCache.set(map, derived);
+  } else {
+    ghostHouse = derived.ghostHouse;
+    ghostStarts = derived.ghostStarts;
+    tunnels = derived.tunnels;
+    tunnelZone = derived.tunnelZone;
+    redZones = derived.redZones;
+    borderRuns = derived.borderRuns;
+    wallOutlines = derived.wallOutlines;
+    borderOutlines = derived.borderOutlines;
+    readyCenter = derived.readyCenter;
+    defaultFruitSpawn = derived.defaultFruitSpawn;
+    fruitSpawns = derived.fruitSpawns;
+    scatterCorners = derived.scatterCorners;
+  }
   // Rebuild the map/size-dependent render caches (RD2/RD3/RD4) now that the
   // map (wallOutlines, floorTiles) and the canvas size are both set.
   rebuildRenderCaches();
@@ -390,396 +433,18 @@ function deriveScatterCorners(grid) {
   return out;
 }
 
-// Derive the wall outlines: the classic Pac-Man maze outline model. The
-// ghost-house region (the H interior's bounding box expanded by 2 — the
-// standardized house set) is excluded outright: its wall tiles are the pen
-// ring, drawn only by drawHouseWalls (thick ring + thin door), never as thin
-// outlines. Canvas-edge wall tiles (the B1/B2/B3/C border categories) are
-// carved out outright: the border ring is a separate outline set
-// (deriveBorderOutlines), so A interior wallgroups never touch it. For
-// each remaining wall tile,
-// emit the edges facing floor as unit segments on the lattice of tile
-// corners (off-grid neighbors are NOT emitted, so outer border edges are
-// suppressed and walls meet the canvas edge with a straight dropoff). Merge
-// collinear adjacent segments into
-// maximal straight runs. Walk each path in BOTH directions from the seed
-// run (backward from the near end, forward from the far end) into a
-// polyline: a closed loop when the two walks meet, an open path otherwise.
-// Extending backward turns a near-end corner vertex (where a run connects)
-// into a mid-path corner (rounded arc) instead of an endpoint cap. At a
-// lattice vertex with 4 incident edges (the diagonal-pinch case: two
-// diagonal wall tiles each surrounded by floor), pair the adjacent edges so
-// each sub-outline closes. Output: a list of polylines, each
-// { pts: [{x, y}] in tile units (lattice points), closed: bool, corners:
-// [bool per vertex, true at 90-degree turns] }; closed loops are rotated to
-// start at a corner.
-function deriveWallOutlines(grid, houseSet) {
-  const R = grid.length;
-  const C = grid[0].length;
-  // Exposed edges face floor only.
-  const exposed = (v) => v === "floor";
-  // House set (ghostHouse.houseSet): wall tiles inside are the pen ring —
-  // excluded from the thin outline (drawn by drawHouseWalls). No house ->
-  // no exclusion.
-  // A unit segment's two lattice endpoints.
+// Shared outline machinery for deriveWallOutlines / exposedLoops: merge
+// unit segments (key "h,x,y" / "v,x,y", each {dir, x, y, owner: [r, c]})
+// into maximal straight runs (owner tiles must be 4-adjacent, excluding
+// diagonal pinches), then walk each path in both directions from a seed
+// run (preferring straight continuation, pairing diagonal pinches by
+// owner). opts: keepOpen keeps open paths (deriveWallOutlines); otherwise
+// only closed loops are returned, with edgeClosed treating two ends on a
+// shared canvas edge (x == 0 / C or y == 0 / R) as closing, and duplicate
+// consecutive points / loops with < 3 points dropped (exposedLoops).
+function buildOutlines(segs, opts) {
   const segEnds = (s) =>
     s.dir === "h" ? [[s.x, s.y], [s.x + 1, s.y]] : [[s.x, s.y], [s.x, s.y + 1]];
-
-  // Step 1: unit segments (exposed edges). Key "h,x,y" = (x,y)->(x+1,y);
-  // "v,x,y" = (x,y)->(x,y+1). Each remembers its owner wall tile [r, c].
-  // A only: the whole border wallgroup is carved out — every wall tile
-  // 4-reachable from a canvas-edge wall tile (the B1/B2/B3/C border ring,
-  // including the B2/B3 inboard jut tiles, which touch the border and so are
-  // not interior). The border ring is drawn by deriveBorderOutlines, never
-  // by the interior lattice, so the A lattice is byte-for-byte unchanged.
-  const borderWall = {};
-  const bq = [];
-  for (let r = 0; r < R; r++)
-    for (let c = 0; c < C; c++)
-      if (grid[r][c] === "wall" && (r === 0 || r === R - 1 || c === 0 || c === C - 1)) {
-        borderWall[r + "," + c] = true;
-        bq.push([r, c]);
-      }
-  while (bq.length) {
-    const [r, c] = bq.shift();
-    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nr = r + dr, nc = c + dc;
-      if (nr >= 0 && nr < R && nc >= 0 && nc < C && grid[nr][nc] === "wall"
-          && !borderWall[nr + "," + nc]) {
-        borderWall[nr + "," + nc] = true;
-        bq.push([nr, nc]);
-      }
-    }
-  }
-  const segs = {};
-  for (let r = 0; r < R; r++) {
-    for (let c = 0; c < C; c++) {
-      if (grid[r][c] !== "wall") continue;
-      if (borderWall[r + "," + c]) continue;
-      if (houseSet && r >= houseSet.minR && r <= houseSet.maxR
-          && c >= houseSet.minC && c <= houseSet.maxC) continue;
-      if (r > 0 && exposed(grid[r - 1][c]))
-        segs["h," + c + "," + r] = { dir: "h", x: c, y: r, owner: [r, c] };
-      if (r < R - 1 && exposed(grid[r + 1][c]))
-        segs["h," + c + "," + (r + 1)] = { dir: "h", x: c, y: r + 1, owner: [r, c] };
-      if (c > 0 && exposed(grid[r][c - 1]))
-        segs["v," + c + "," + r] = { dir: "v", x: c, y: r, owner: [r, c] };
-      if (c < C - 1 && exposed(grid[r][c + 1]))
-        segs["v," + (c + 1) + "," + r] = { dir: "v", x: c + 1, y: r, owner: [r, c] };
-    }
-  }
-
-  // Step 2: merge collinear adjacent unit segments into maximal straight
-  // runs. Two segments merge only when their owner tiles are 4-adjacent
-  // (this excludes the diagonal-pinch case, where diagonal wall tiles share
-  // a lattice vertex but must not be joined).
-  const segByEnd = {};
-  for (const key in segs) {
-    const [a, b] = segEnds(segs[key]);
-    (segByEnd[a[0] + "," + a[1]] = segByEnd[a[0] + "," + a[1]] || []).push(key);
-    (segByEnd[b[0] + "," + b[1]] = segByEnd[b[0] + "," + b[1]] || []).push(key);
-  }
-  const fourAdj = (a, b) =>
-    Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) === 1;
-  const runs = [];
-  const segUsed = {};
-  for (const key in segs) {
-    if (segUsed[key]) continue;
-    const seed = segs[key];
-    segUsed[key] = true;
-    // Extend from the seed's far end in the + direction.
-    const right = [seed];
-    let last = seed;
-    for (;;) {
-      const lb = segEnds(last)[1];
-      let next = null;
-      for (const k of segByEnd[lb[0] + "," + lb[1]] || []) {
-        if (segUsed[k]) continue;
-        const s = segs[k];
-        if (s.dir !== last.dir) continue;
-        if (segEnds(s)[0][0] !== lb[0] || segEnds(s)[0][1] !== lb[1]) continue;
-        if (!fourAdj(s.owner, last.owner)) continue;
-        next = k;
-        break;
-      }
-      if (!next) break;
-      right.push(segs[next]);
-      segUsed[next] = true;
-      last = segs[next];
-    }
-    // Extend from the seed's near end in the - direction.
-    const left = [];
-    last = seed;
-    for (;;) {
-      const la = segEnds(last)[0];
-      let next = null;
-      for (const k of segByEnd[la[0] + "," + la[1]] || []) {
-        if (segUsed[k]) continue;
-        const s = segs[k];
-        if (s.dir !== last.dir) continue;
-        if (segEnds(s)[1][0] !== la[0] || segEnds(s)[1][1] !== la[1]) continue;
-        if (!fourAdj(s.owner, last.owner)) continue;
-        next = k;
-        break;
-      }
-      if (!next) break;
-      left.push(segs[next]);
-      segUsed[next] = true;
-      last = segs[next];
-    }
-    runs.push(left.reverse().concat(right));
-  }
-
-  // Step 3: walk the runs to build polylines.
-  const runEnds = runs.map((run) => {
-    const a = segEnds(run[0])[0];
-    const b = segEnds(run[run.length - 1])[1];
-    return [a, b];
-  });
-  const pointRuns = {};
-  runs.forEach((run, i) => {
-    const [a, b] = runEnds[i];
-    (pointRuns[a[0] + "," + a[1]] = pointRuns[a[0] + "," + a[1]] || []).push(i);
-    (pointRuns[b[0] + "," + b[1]] = pointRuns[b[0] + "," + b[1]] || []).push(i);
-  });
-  // The owner wall tile at a run's endpoint (for the diagonal-pinch pairing).
-  const runOwnerAt = (i, p) => {
-    const [a] = runEnds[i];
-    const run = runs[i];
-    return a[0] === p[0] && a[1] === p[1] ? run[0].owner : run[run.length - 1].owner;
-  };
-  const runUsed = {};
-  const outlines = [];
-  for (let i = 0; i < runs.length; i++) {
-    if (runUsed[i]) continue;
-    runUsed[i] = true;
-    const start = runEnds[i][0]; // seed near end
-    const far = runEnds[i][1]; // seed far end
-
-    // Backward walk from `start` (near end), moving away from `far`.
-    // Extends the path before the seed so a near-end corner vertex becomes a
-    // mid-path corner (rounded arc) instead of an endpoint cap.
-    const backPts = [start];
-    let bCur = start;
-    let bPrev = far;
-    let bInRun = i;
-    for (;;) {
-      const cands = (pointRuns[bCur[0] + "," + bCur[1]] || []).filter(
-        (j) => !runUsed[j]
-      );
-      if (cands.length === 0) break;
-      let chosen;
-      if (cands.length === 4) {
-        // Diagonal pinch: turn to the same-wall edge (never straight).
-        const inOwner = runOwnerAt(bInRun, bCur);
-        chosen = cands.find((j) => {
-          const o = runOwnerAt(j, bCur);
-          return o[0] === inOwner[0] && o[1] === inOwner[1];
-        });
-      } else {
-        // Prefer straight continuation over a turn.
-        const inDx = bCur[0] > bPrev[0] ? 1 : bCur[0] < bPrev[0] ? -1 : 0;
-        const inDy = bCur[1] > bPrev[1] ? 1 : bCur[1] < bPrev[1] ? -1 : 0;
-        chosen = cands.find((j) => {
-          const [ca, cb] = runEnds[j];
-          const np = ca[0] === bCur[0] && ca[1] === bCur[1] ? cb : ca;
-          const outDx = np[0] > bCur[0] ? 1 : np[0] < bCur[0] ? -1 : 0;
-          const outDy = np[1] > bCur[1] ? 1 : np[1] < bCur[1] ? -1 : 0;
-          return outDx === inDx && outDy === inDy;
-        });
-        if (chosen === undefined) chosen = cands[0];
-      }
-      runUsed[chosen] = true;
-      const [ca, cb] = runEnds[chosen];
-      const nextPt = ca[0] === bCur[0] && ca[1] === bCur[1] ? cb : ca;
-      backPts.push(nextPt);
-      bInRun = chosen;
-      bPrev = bCur;
-      bCur = nextPt;
-    }
-
-    // Forward walk from `far`, moving away from `start`. Runs to completion
-    // (no closure detection here); the loop closes when the two walks meet.
-    const fwdPts = [far];
-    let fCur = far;
-    let fPrev = start;
-    let fInRun = i;
-    for (;;) {
-      const cands = (pointRuns[fCur[0] + "," + fCur[1]] || []).filter(
-        (j) => !runUsed[j]
-      );
-      if (cands.length === 0) break;
-      let chosen;
-      if (cands.length === 4) {
-        // Diagonal pinch: turn to the same-wall edge (never straight).
-        const inOwner = runOwnerAt(fInRun, fCur);
-        chosen = cands.find((j) => {
-          const o = runOwnerAt(j, fCur);
-          return o[0] === inOwner[0] && o[1] === inOwner[1];
-        });
-      } else {
-        // Prefer straight continuation over a turn.
-        const inDx = fCur[0] > fPrev[0] ? 1 : fCur[0] < fPrev[0] ? -1 : 0;
-        const inDy = fCur[1] > fPrev[1] ? 1 : fCur[1] < fPrev[1] ? -1 : 0;
-        chosen = cands.find((j) => {
-          const [ca, cb] = runEnds[j];
-          const np = ca[0] === fCur[0] && ca[1] === fCur[1] ? cb : ca;
-          const outDx = np[0] > fCur[0] ? 1 : np[0] < fCur[0] ? -1 : 0;
-          const outDy = np[1] > fCur[1] ? 1 : np[1] < fCur[1] ? -1 : 0;
-          return outDx === inDx && outDy === inDy;
-        });
-        if (chosen === undefined) chosen = cands[0];
-      }
-      runUsed[chosen] = true;
-      const [ca, cb] = runEnds[chosen];
-      const nextPt = ca[0] === fCur[0] && ca[1] === fCur[1] ? cb : ca;
-      fwdPts.push(nextPt);
-      fInRun = chosen;
-      fPrev = fCur;
-      fCur = nextPt;
-    }
-
-    // Meeting: the two walks close the loop when their endpoints coincide
-    // (same point) or are joined by a run (the seed run is the bridge
-    // between the walks, not the meeting, so it is excluded).
-    const bEnd = backPts[backPts.length - 1];
-    const fEnd = fwdPts[fwdPts.length - 1];
-    const samePt = (a, b) => a[0] === b[0] && a[1] === b[1];
-    const connectedByRun = (p, q) => {
-      for (const j of (pointRuns[p[0] + "," + p[1]] || [])) {
-        if (j === i) continue;
-        const [ca, cb] = runEnds[j];
-        const other = ca[0] === p[0] && ca[1] === p[1] ? cb : ca;
-        if (other[0] === q[0] && other[1] === q[1]) return true;
-      }
-      return false;
-    };
-    const closed = samePt(bEnd, fEnd) || connectedByRun(bEnd, fEnd);
-
-    // Build the point sequence: reverse(backPts) + fwdPts. When the endpoints
-    // coincide, fwdPts' last point duplicates backPts' first (after reverse),
-    // so drop it.
-    const pts = backPts
-      .slice()
-      .reverse()
-      .concat(fwdPts.slice(0, samePt(bEnd, fEnd) ? -1 : undefined));
-
-    // Corner flags: true at 90-degree turns (perpendicular in/out).
-    const n = pts.length;
-    const corners = new Array(n).fill(false);
-    if (closed) {
-      for (let i2 = 0; i2 < n; i2++) {
-        const prev = pts[(i2 - 1 + n) % n];
-        const next = pts[(i2 + 1) % n];
-        const inDx = pts[i2][0] - prev[0], inDy = pts[i2][1] - prev[1];
-        const outDx = next[0] - pts[i2][0], outDy = next[1] - pts[i2][1];
-        if (inDx * outDy - inDy * outDx !== 0) corners[i2] = true;
-      }
-    } else {
-      for (let i2 = 1; i2 < n - 1; i2++) {
-        const prev = pts[i2 - 1], next = pts[i2 + 1];
-        const inDx = pts[i2][0] - prev[0], inDy = pts[i2][1] - prev[1];
-        const outDx = next[0] - pts[i2][0], outDy = next[1] - pts[i2][1];
-        if (inDx * outDy - inDy * outDx !== 0) corners[i2] = true;
-      }
-    }
-    // Closed loops: rotate to start at a corner.
-    if (closed) {
-      const ci = corners.indexOf(true);
-      if (ci > 0) {
-        pts = pts.slice(ci).concat(pts.slice(0, ci));
-        corners = corners.slice(ci).concat(corners.slice(0, ci));
-      }
-    }
-    outlines.push({ pts, closed, corners });
-  }
-  return outlines;
-}
-
-// Derive the tunnel lines from the grid edges: a row is a tunnel row when
-// its leftmost or rightmost tile is not a wall; a column is a tunnel column
-// when its topmost or bottommost tile is not a wall.
-function deriveTunnels(grid) {
-  const R = grid.length;
-  const C = grid[0].length;
-  const rows = [];
-  const cols = [];
-  for (let r = 0; r < R; r++) {
-    if (grid[r][0] !== "wall" || grid[r][C - 1] !== "wall") rows.push(r);
-  }
-  for (let c = 0; c < C; c++) {
-    if (grid[0][c] !== "wall" || grid[R - 1][c] !== "wall") cols.push(c);
-  }
-  return { rows, cols };
-}
-
-// Derive the tunnel pink zone by tracing intersection-less chains from
-// tunnel-line edge seeds: boundary non-wall tiles whose outward neighbour
-// is off-grid on a tunnel line (r == 0 / R-1 on a tunnel column,
-// c == 0 / C-1 on a tunnel row). Trace through in-grid non-wall
-// neighbours, including only tiles whose non-wall neighbour count
-// (degree) is <= 2 (straight or bend; dead ends included). Stop before
-// any tile with degree >= 3 (a branch/intersection): neither include it
-// nor traverse through it. Expansion proceeds only through included tiles.
-function deriveTunnelZone(grid, tunnels) {
-  const R = grid.length;
-  const C = grid[0].length;
-  const zone = new Set();
-  const visited = new Set();
-  const seeds = [];
-  for (let c = 0; c < C; c++) {
-    if (grid[0][c] !== "wall" && tunnels.cols.includes(c)) seeds.push([0, c]);
-    if (grid[R - 1][c] !== "wall" && tunnels.cols.includes(c)) seeds.push([R - 1, c]);
-  }
-  for (let r = 0; r < R; r++) {
-    if (grid[r][0] !== "wall" && tunnels.rows.includes(r)) seeds.push([r, 0]);
-    if (grid[r][C - 1] !== "wall" && tunnels.rows.includes(r)) seeds.push([r, C - 1]);
-  }
-  const queue = seeds;
-  while (queue.length) {
-    const [r, c] = queue.shift();
-    const key = r + "," + c;
-    if (visited.has(key)) continue;
-    visited.add(key);
-    if (grid[r][c] === "wall") continue;
-    const neighbours = [];
-    for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
-      const nr = r + dr, nc = c + dc;
-      if (nr >= 0 && nr < R && nc >= 0 && nc < C && grid[nr][nc] !== "wall") {
-        neighbours.push([nr, nc]);
-      }
-    }
-    if (neighbours.length > 2) continue; // branch/intersection: stop before it
-    zone.add(key);
-    for (const n of neighbours) queue.push(n);
-  }
-  return zone;
-}
-
-// Exposed-edge outline of a wall tile set: unit segments on the lattice
-// for every edge facing a non-wall in-grid neighbour (off-grid neighbours
-// are suppressed), merged into maximal straight runs, then walked into
-// polylines (both directions from a seed run, preferring straight, pairing
-// diagonal pinches by owner). Same machinery as deriveWallOutlines, but
-// restricted to the given tile set. Returns closed loops (perimeter(s)
-// of the union; holes produce additional loops).
-function exposedLoops(grid, tiles) {
-  const R = grid.length, C = grid[0].length;
-  const inSet = new Set(tiles.map(([r, c]) => r + "," + c));
-  const segEnds = (s) =>
-    s.dir === "h" ? [[s.x, s.y], [s.x + 1, s.y]] : [[s.x, s.y], [s.x, s.y + 1]];
-  // Boundary of the tile set itself: any neighbour not in the set, including
-  // off-grid (canvas edge) and wall tiles of neighbouring groups. A group
-  // sharing an edge with another wallgroup still gets that edge in its
-  // outline, so its perimeter closes along the canvas edge.
-  const exposed = (r, c) => !inSet.has(r + "," + c);
-  const segs = {};
-  for (const [r, c] of tiles) {
-    if (exposed(r - 1, c)) segs["h," + c + "," + r] = { dir: "h", x: c, y: r, owner: [r, c] };
-    if (exposed(r + 1, c)) segs["h," + c + "," + (r + 1)] = { dir: "h", x: c, y: r + 1, owner: [r, c] };
-    if (exposed(r, c - 1)) segs["v," + c + "," + r] = { dir: "v", x: c, y: r, owner: [r, c] };
-    if (exposed(r, c + 1)) segs["v," + (c + 1) + "," + r] = { dir: "v", x: c + 1, y: r, owner: [r, c] };
-  }
   const segByEnd = {};
   for (const key in segs) {
     const [a, b] = segEnds(segs[key]);
@@ -844,12 +509,15 @@ function exposedLoops(grid, tiles) {
       if (!cands.length) break;
       let chosen;
       if (cands.length === 4) {
+        // Diagonal pinch: turn to the same-wall edge (never straight).
         const inOwner = runOwnerAt(inRun, cur);
         chosen = cands.find((j) => {
           const o = runOwnerAt(j, cur);
           return o[0] === inOwner[0] && o[1] === inOwner[1];
         });
+        if (chosen === undefined) break; // no same-owner run: stop walk
       } else {
+        // Prefer straight continuation over a turn.
         const inDx = cur[0] > prev[0] ? 1 : cur[0] < prev[0] ? -1 : 0;
         const inDy = cur[1] > prev[1] ? 1 : cur[1] < prev[1] ? -1 : 0;
         chosen = cands.find((j) => {
@@ -870,7 +538,7 @@ function exposedLoops(grid, tiles) {
     return pts;
   };
   const runUsed = {};
-  const loops = [];
+  const outlines = [];
   for (let i = 0; i < runs.length; i++) {
     if (runUsed[i]) continue;
     runUsed[i] = true;
@@ -880,7 +548,7 @@ function exposedLoops(grid, tiles) {
     const bEnd = backPts[backPts.length - 1], fEnd = fwdPts[fwdPts.length - 1];
     const samePt = (a, b) => a[0] === b[0] && a[1] === b[1];
     const connectedByRun = (p, q) => {
-      for (const j of pointRuns[p[0] + "," + p[1]] || []) {
+      for (const j of (pointRuns[p[0] + "," + p[1]] || [])) {
         if (j === i) continue;
         const [ca, cb] = runEnds[j];
         const other = ca[0] === p[0] && ca[1] === p[1] ? cb : ca;
@@ -888,25 +556,205 @@ function exposedLoops(grid, tiles) {
       }
       return false;
     };
-    // Canvas-edge segments are suppressed (off-grid neighbours), so a
-    // border perimeter's two walks end at the two ends of one canvas-edge
-    // segment: that segment closes the loop.
-    const edgeClosed = (bEnd[0] === 0 && fEnd[0] === 0) || (bEnd[0] === C && fEnd[0] === C)
-      || (bEnd[1] === 0 && fEnd[1] === 0) || (bEnd[1] === R && fEnd[1] === R);
-    const closed = samePt(bEnd, fEnd) || connectedByRun(bEnd, fEnd) || edgeClosed;
-    if (!closed) continue;
-    let pts = backPts.slice().reverse().concat(fwdPts.slice(0, samePt(bEnd, fEnd) ? -1 : undefined));
-    // Drop duplicate consecutive points (runs meeting at a point).
-    pts = pts.filter((p, idx) => idx === 0 || p[0] !== pts[idx - 1][0] || p[1] !== pts[idx - 1][1]);
-    if (pts.length < 3) continue;
-    const corners = new Array(pts.length).fill(false);
-    for (let k = 0; k < pts.length; k++) {
-      const prev = pts[(k - 1 + pts.length) % pts.length], next = pts[(k + 1) % pts.length];
-      if ((pts[k][0] - prev[0]) * (next[1] - pts[k][1]) - (pts[k][1] - prev[1]) * (next[0] - pts[k][0]) !== 0) corners[k] = true;
+    let closed = samePt(bEnd, fEnd) || connectedByRun(bEnd, fEnd);
+    if (opts.edgeClosed) {
+      closed = closed || (bEnd[0] === 0 && fEnd[0] === 0) || (bEnd[0] === opts.C && fEnd[0] === opts.C)
+        || (bEnd[1] === 0 && fEnd[1] === 0) || (bEnd[1] === opts.R && fEnd[1] === opts.R);
     }
-    loops.push({ pts, closed: true, corners });
+    if (!opts.keepOpen && !closed) continue;
+    let pts = backPts.slice().reverse().concat(fwdPts.slice(0, samePt(bEnd, fEnd) ? -1 : undefined));
+    if (!opts.keepOpen) {
+      // Drop duplicate consecutive points (runs meeting at a point).
+      pts = pts.filter((p, idx) => idx === 0 || p[0] !== pts[idx - 1][0] || p[1] !== pts[idx - 1][1]);
+      if (pts.length < 3) continue;
+    }
+    const corners = new Array(pts.length).fill(false);
+    if (closed) {
+      for (let k = 0; k < pts.length; k++) {
+        const prev = pts[(k - 1 + pts.length) % pts.length], next = pts[(k + 1) % pts.length];
+        if ((pts[k][0] - prev[0]) * (next[1] - pts[k][1]) - (pts[k][1] - prev[1]) * (next[0] - pts[k][0]) !== 0) corners[k] = true;
+      }
+    } else {
+      for (let k = 1; k < pts.length - 1; k++) {
+        const prev = pts[k - 1], next = pts[k + 1];
+        if ((pts[k][0] - prev[0]) * (next[1] - pts[k][1]) - (pts[k][1] - prev[1]) * (next[0] - pts[k][0]) !== 0) corners[k] = true;
+      }
+    }
+    // Closed loops (keepOpen only): rotate to start at a corner.
+    if (opts.keepOpen && closed) {
+      const ci = corners.indexOf(true);
+      if (ci > 0) {
+        pts = pts.slice(ci).concat(pts.slice(0, ci));
+        corners = corners.slice(ci).concat(corners.slice(0, ci));
+      }
+    }
+    outlines.push({ pts, closed, corners });
   }
-  return loops;
+  return outlines;
+}
+
+// Derive the wall outlines: the classic Pac-Man maze outline model. The
+// ghost-house region (the H interior's bounding box expanded by 2 — the
+// standardized house set) is excluded outright: its wall tiles are the pen
+// ring, drawn only by drawHouseWalls (thick ring + thin door), never as thin
+// outlines. Canvas-edge wall tiles (the B1/B2/B3/C border categories) are
+// carved out outright: the border ring is a separate outline set
+// (deriveBorderOutlines), so A interior wallgroups never touch it. For
+// each remaining wall tile,
+// emit the edges facing floor as unit segments on the lattice of tile
+// corners (off-grid neighbors are NOT emitted, so outer border edges are
+// suppressed and walls meet the canvas edge with a straight dropoff). Merge
+// collinear adjacent segments into
+// maximal straight runs. Walk each path in BOTH directions from the seed
+// run (backward from the near end, forward from the far end) into a
+// polyline: a closed loop when the two walks meet, an open path otherwise.
+// Extending backward turns a near-end corner vertex (where a run connects)
+// into a mid-path corner (rounded arc) instead of an endpoint cap. At a
+// lattice vertex with 4 incident edges (the diagonal-pinch case: two
+// diagonal wall tiles each surrounded by floor), pair the adjacent edges so
+// each sub-outline closes. Output: a list of polylines, each
+// { pts: [{x, y}] in tile units (lattice points), closed: bool, corners:
+// [bool per vertex, true at 90-degree turns] }; closed loops are rotated to
+// start at a corner.
+function deriveWallOutlines(grid, houseSet) {
+  const R = grid.length;
+  const C = grid[0].length;
+  // Exposed edges face floor only.
+  const exposed = (v) => v === "floor";
+  // House set (ghostHouse.houseSet): wall tiles inside are the pen ring —
+  // excluded from the thin outline (drawn by drawHouseWalls). No house ->
+  // no exclusion.
+  // Step 1: unit segments (exposed edges). Key "h,x,y" = (x,y)->(x+1,y);
+  // "v,x,y" = (x,y)->(x,y+1). Each remembers its owner wall tile [r, c].
+  // A only: the whole border wallgroup is carved out — every wall tile
+  // 4-reachable from a canvas-edge wall tile (the B1/B2/B3/C border ring,
+  // including the B2/B3 inboard jut tiles, which touch the border and so are
+  // not interior). The border ring is drawn by deriveBorderOutlines, never
+  // by the interior lattice, so the A lattice is byte-for-byte unchanged.
+  const borderWall = {};
+  const bq = [];
+  for (let r = 0; r < R; r++)
+    for (let c = 0; c < C; c++)
+      if (grid[r][c] === "wall" && (r === 0 || r === R - 1 || c === 0 || c === C - 1)) {
+        borderWall[r + "," + c] = true;
+        bq.push([r, c]);
+      }
+  let bqHead = 0; // index queue (no O(n) shift)
+  while (bqHead < bq.length) {
+    const [r, c] = bq[bqHead++];
+    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < R && nc >= 0 && nc < C && grid[nr][nc] === "wall"
+          && !borderWall[nr + "," + nc]) {
+        borderWall[nr + "," + nc] = true;
+        bq.push([nr, nc]);
+      }
+    }
+  }
+  const segs = {};
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      if (grid[r][c] !== "wall") continue;
+      if (borderWall[r + "," + c]) continue;
+      if (houseSet && r >= houseSet.minR && r <= houseSet.maxR
+          && c >= houseSet.minC && c <= houseSet.maxC) continue;
+      if (r > 0 && exposed(grid[r - 1][c]))
+        segs["h," + c + "," + r] = { dir: "h", x: c, y: r, owner: [r, c] };
+      if (r < R - 1 && exposed(grid[r + 1][c]))
+        segs["h," + c + "," + (r + 1)] = { dir: "h", x: c, y: r + 1, owner: [r, c] };
+      if (c > 0 && exposed(grid[r][c - 1]))
+        segs["v," + c + "," + r] = { dir: "v", x: c, y: r, owner: [r, c] };
+      if (c < C - 1 && exposed(grid[r][c + 1]))
+        segs["v," + (c + 1) + "," + r] = { dir: "v", x: c + 1, y: r, owner: [r, c] };
+    }
+  }
+  return buildOutlines(segs, { keepOpen: true });
+}
+
+// Derive the tunnel lines from the grid edges: a row is a tunnel row when
+// its leftmost or rightmost tile is not a wall; a column is a tunnel column
+// when its topmost or bottommost tile is not a wall.
+function deriveTunnels(grid) {
+  const R = grid.length;
+  const C = grid[0].length;
+  const rows = [];
+  const cols = [];
+  for (let r = 0; r < R; r++) {
+    if (grid[r][0] !== "wall" || grid[r][C - 1] !== "wall") rows.push(r);
+  }
+  for (let c = 0; c < C; c++) {
+    if (grid[0][c] !== "wall" || grid[R - 1][c] !== "wall") cols.push(c);
+  }
+  return { rows, cols };
+}
+
+// Derive the tunnel pink zone by tracing intersection-less chains from
+// tunnel-line edge seeds: boundary non-wall tiles whose outward neighbour
+// is off-grid on a tunnel line (r == 0 / R-1 on a tunnel column,
+// c == 0 / C-1 on a tunnel row). Trace through in-grid non-wall
+// neighbours, including only tiles whose non-wall neighbour count
+// (degree) is <= 2 (straight or bend; dead ends included). Stop before
+// any tile with degree >= 3 (a branch/intersection): neither include it
+// nor traverse through it. Expansion proceeds only through included tiles.
+function deriveTunnelZone(grid, tunnels) {
+  const R = grid.length;
+  const C = grid[0].length;
+  const zone = new Set();
+  const visited = new Set();
+  const seeds = [];
+  for (let c = 0; c < C; c++) {
+    if (grid[0][c] !== "wall" && tunnels.cols.includes(c)) seeds.push([0, c]);
+    if (grid[R - 1][c] !== "wall" && tunnels.cols.includes(c)) seeds.push([R - 1, c]);
+  }
+  for (let r = 0; r < R; r++) {
+    if (grid[r][0] !== "wall" && tunnels.rows.includes(r)) seeds.push([r, 0]);
+    if (grid[r][C - 1] !== "wall" && tunnels.rows.includes(r)) seeds.push([r, C - 1]);
+  }
+  const queue = seeds;
+  let qHead = 0; // index queue (no O(n) shift)
+  while (qHead < queue.length) {
+    const [r, c] = queue[qHead++];
+    const key = r + "," + c;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    if (grid[r][c] === "wall") continue;
+    const neighbours = [];
+    for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < R && nc >= 0 && nc < C && grid[nr][nc] !== "wall") {
+        neighbours.push([nr, nc]);
+      }
+    }
+    if (neighbours.length > 2) continue; // branch/intersection: stop before it
+    zone.add(key);
+    for (const n of neighbours) queue.push(n);
+  }
+  return zone;
+}
+
+// Exposed-edge outline of a wall tile set: unit segments on the lattice
+// for every edge facing a non-wall in-grid neighbour (off-grid neighbours
+// are suppressed), merged into maximal straight runs, then walked into
+// polylines (both directions from a seed run, preferring straight, pairing
+// diagonal pinches by owner). Same machinery as deriveWallOutlines, but
+// restricted to the given tile set. Returns closed loops (perimeter(s)
+// of the union; holes produce additional loops).
+function exposedLoops(grid, tiles) {
+  const R = grid.length, C = grid[0].length;
+  const inSet = new Set(tiles.map(([r, c]) => r + "," + c));
+  // Boundary of the tile set itself: any neighbour not in the set, including
+  // off-grid (canvas edge) and wall tiles of neighbouring groups. A group
+  // sharing an edge with another wallgroup still gets that edge in its
+  // outline, so its perimeter closes along the canvas edge.
+  const exposed = (r, c) => !inSet.has(r + "," + c);
+  const segs = {};
+  for (const [r, c] of tiles) {
+    if (exposed(r - 1, c)) segs["h," + c + "," + r] = { dir: "h", x: c, y: r, owner: [r, c] };
+    if (exposed(r + 1, c)) segs["h," + c + "," + (r + 1)] = { dir: "h", x: c, y: r + 1, owner: [r, c] };
+    if (exposed(r, c - 1)) segs["v," + c + "," + r] = { dir: "v", x: c, y: r, owner: [r, c] };
+    if (exposed(r, c + 1)) segs["v," + (c + 1) + "," + r] = { dir: "v", x: c + 1, y: r, owner: [r, c] };
+  }
+  return buildOutlines(segs, { R, C, edgeClosed: true, keepOpen: false });
 }
 
 // Derive the border runs: the classification of every canvas-bordering wall
@@ -941,6 +789,30 @@ function deriveBorderRuns(grid, tunnels) {
   };
   const result = { top: [], bottom: [], left: [], right: [] };
   const corners = {};
+  // Inboard wall components: flood-fill among wall tiles not on any
+  // canvas edge (side-independent — computed once, not per side).
+  const isInteriorTile = (r, c) => r >= 1 && r < R - 1 && c >= 1 && c < C - 1;
+  const compId = {};
+  let compCount = 0;
+  for (let r = 1; r < R - 1; r++) {
+    for (let c = 1; c < C - 1; c++) {
+      if (grid[r][c] !== "wall" || compId[r + "," + c] !== undefined) continue;
+      const id = compCount++;
+      const stack = [[r, c]];
+      compId[r + "," + c] = id;
+      while (stack.length) {
+        const [rr, cc] = stack.pop();
+        for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nr = rr + dr, nc = cc + dc;
+          if (isInteriorTile(nr, nc) && grid[nr][nc] === "wall"
+              && compId[nr + "," + nc] === undefined) {
+            compId[nr + "," + nc] = id;
+            stack.push([nr, nc]);
+          }
+        }
+      }
+    }
+  }
   const sides = [
     { side: "top", vertical: false, edge: 0, inboardDir: [1, 0] },
     { side: "bottom", vertical: false, edge: R - 1, inboardDir: [-1, 0] },
@@ -963,33 +835,10 @@ function deriveBorderRuns(grid, tunnels) {
         ? tunnelRows.has(r - 1) || tunnelRows.has(r + 1)
         : tunnelCols.has(c - 1) || tunnelCols.has(c + 1);
     };
-    // Inboard wall components: flood-fill among wall tiles not on any
-    // canvas edge. Two edge-contiguous inboard stretches sharing a component
-    // are one wallgroup (joined inboard, e.g. across a tunnel row), even
-    // when the edge itself is broken. Grouping is by 4-connectivity, not
-    // edge-contiguity.
-    const isInteriorTile = (r, c) => r >= 1 && r < R - 1 && c >= 1 && c < C - 1;
-    const compId = {};
-    let compCount = 0;
-    for (let r = 1; r < R - 1; r++) {
-      for (let c = 1; c < C - 1; c++) {
-        if (grid[r][c] !== "wall" || compId[r + "," + c] !== undefined) continue;
-        const id = compCount++;
-        const stack = [[r, c]];
-        compId[r + "," + c] = id;
-        while (stack.length) {
-          const [rr, cc] = stack.pop();
-          for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            const nr = rr + dr, nc = cc + dc;
-            if (isInteriorTile(nr, nc) && grid[nr][nc] === "wall"
-                && compId[nr + "," + nc] === undefined) {
-              compId[nr + "," + nc] = id;
-              stack.push([nr, nc]);
-            }
-          }
-        }
-      }
-    }
+    // Two edge-contiguous inboard stretches sharing a component (computed
+    // once above) are one wallgroup (joined inboard, e.g. across a tunnel
+    // row), even when the edge itself is broken. Grouping is by
+    // 4-connectivity, not edge-contiguity.
     const inboardNeighbor = (i) => {
       const [r, c] = tileOf(i);
       return [r + s.inboardDir[0], c + s.inboardDir[1]];
@@ -1081,26 +930,10 @@ function deriveBorderRuns(grid, tunnels) {
       const kind = borderTiles.some((i) => tunnelBordering(i)) ? "B3" : "B2";
       // Exposed-edge outline(s) of the whole component (not just the
       // outermost face): every floor-facing exposed unit edge, maximal
-      // runs, polyline walk. Arms are the first/last canvas-edge segment
-      // endpoints (tile centers), for the spine breaks.
+      // runs, polyline walk.
       const loops = exposedLoops(grid, groupTiles);
-      const onEdge = (p) => s.side === "left" ? p[0] === 0 : s.side === "right" ? p[0] === C
-        : s.side === "top" ? p[1] === 0 : p[1] === R;
-      const coord = (p) => s.vertical ? p[1] : p[0];
-      let arms = null;
-      for (const loop of loops) {
-        let loMin = Infinity, hiMax = -Infinity;
-        for (let i = 0; i < loop.pts.length; i++) {
-          const a = loop.pts[i], b = loop.pts[(i + 1) % loop.pts.length];
-          if (onEdge(a) && onEdge(b)) {
-            loMin = Math.min(loMin, Math.min(coord(a), coord(b)));
-            hiMax = Math.max(hiMax, Math.max(coord(a), coord(b)));
-          }
-        }
-        if (loMin !== Infinity) { arms = [loMin + 0.5, hiMax - 0.5]; break; }
-      }
       result[s.side].push({
-        side: s.side, from: extentMin, to: extentMax, kind, depth, faces, loops, arms,
+        side: s.side, from: extentMin, to: extentMax, kind, depth, faces, loops,
       });
     }
     result[s.side].sort((a, b) => a.from - b.from);
@@ -1177,6 +1010,17 @@ function insetAxisLoop(pts, d) {
 
 // Bay line from an exposed-edge loop: inset the loop by WALL_LINE_INSET,
 // then open it at the canvas-edge segment (the segment at inset
+// Corner flags for an open polyline: interior vertices are corners only
+// where the direction actually changes (not merely by position), so
+// collinear intermediate points are not treated as corners.
+function interiorTurnCorners(pts) {
+  return pts.map((_, i) => {
+    if (i === 0 || i === pts.length - 1) return false;
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) !== 0;
+  });
+}
+
 // coordinate 0.5 from the edge) and replace both ends with spine points
 // at the same side coordinate. The polyline follows every exposed edge,
 // including indentations, with a 90° turn at every direction change.
@@ -1199,7 +1043,7 @@ function bayFromLoop(side, loop, spine, vert, R, C) {
   const spinePt = (p) => vert ? [spine, p[1]] : [p[0], spine];
   pts[0] = spinePt(pts[0]);
   pts[pts.length - 1] = spinePt(pts[pts.length - 1]);
-  const corners = pts.map((_, i) => i > 0 && i < pts.length - 1);
+  const corners = interiorTurnCorners(pts);
   return { pts, corners, cornerRadii: cornerRadiiFor(pts, corners, false) };
 }
 
@@ -1221,7 +1065,7 @@ function steppedBayPts(side, run, spine, vert) {
   }
   pts.push(pt(faceBay(last.face), last.end + 0.5));
   pts.push(vert ? [spine, last.end + 0.5] : [last.end + 0.5, spine]);
-  const corners = pts.map((_, i) => i > 0 && i < pts.length - 1);
+  const corners = interiorTurnCorners(pts);
   return { pts, corners, cornerRadii: cornerRadiiFor(pts, corners, false) };
 }
 
@@ -1252,7 +1096,7 @@ function steppedFaceLatticePts(segs, vert) {
 // Output: a flat list of outline objects (tile-unit lattice points), each
 // tagged border: true, in the same shape deriveWallOutlines returns
 // ({ pts, closed, corners }) plus kind/side.
-function deriveBorderOutlines(grid, borderRuns) {
+function deriveBorderOutlines(grid) {
   const R = grid.length;
   const C = grid[0].length;
   const T = CONFIG.NATIVE_TILE;
@@ -1278,7 +1122,6 @@ function deriveBorderOutlines(grid, borderRuns) {
     side === "left" ? S : side === "right" ? C - S : side === "top" ? S : R - S;
   const outlines = [];
   for (const side of ["top", "bottom", "left", "right"]) {
-    const runs = borderRuns[side];
     const vert = isVert(side);
     // The spine runs only over wall edge tiles: maximal runs of wall
     // tiles along the canvas edge. A tunnel entrance (non-wall edge
@@ -1303,8 +1146,10 @@ function deriveBorderOutlines(grid, borderRuns) {
       if (!edgeWall(k)) { k++; continue; }
       let k2 = k;
       while (k2 + 1 < range && edgeWall(k2 + 1)) k2++;
-      const start = k === 0 ? 1.1875 : k + 0.5;
-      const end = k2 === range - 1 ? range - 1.1875 : k2 + 0.5;
+      // Corner-anchored runs end at the corner arc's spine tangent:
+      // S + 0.5 from the edge (spine offset S plus the 0.5 tangent step).
+      const start = k === 0 ? S + 0.5 : k + 0.5;
+      const end = k2 === range - 1 ? range - S - 0.5 : k2 + 0.5;
       if (end > start) {
         const pts = [];
         if (k === 0) pts.push(sc[pStart], sc.c, sc[side]);
@@ -1353,14 +1198,15 @@ function bayFallback(side, run, spine, vert, kind) {
   return { ...steppedBayPts(side, run, spine, vert), border: true, kind, side };
 }
 // Derive the B2 bay lines: for each B2 wallgroup, the exposed-edge
-// polyline inset by WALL_LINE_INSET, opened at the canvas edge with
-// arms at the first/last edge tiles. Falls back to the face-step
-// construction when no loop was derived.
-function deriveB2BayLines(grid, borderRuns) {
+// Bay lines for one run kind ("B2" / "B3"): the exposed-edge polyline
+// inset by WALL_LINE_INSET, opened at the canvas edge with arms at the
+// first/last edge tiles. Falls back to the face-step construction when
+// no loop was derived. `grid` supplies only the dimensions.
+function deriveBayLines(grid, borderRuns, runKind) {
   const R = grid.length;
   const C = grid[0].length;
-  const T = CONFIG.NATIVE_TILE;
-  const S = 5.5 / T;
+  const S = 5.5 / CONFIG.NATIVE_TILE;
+  const outlineKind = runKind.toLowerCase() + "bay"; // "b2bay" / "b3bay"
   const isVert = (side) => side === "left" || side === "right";
   const outlines = [];
   for (const side of ["top", "bottom", "left", "right"]) {
@@ -1369,67 +1215,28 @@ function deriveB2BayLines(grid, borderRuns) {
       ? (side === "left" ? S : C - S)
       : (side === "top" ? S : R - S);
     for (const run of borderRuns[side]) {
-      if (run.kind !== "B2") continue;
-      const o = loopBayOutline(side, run, spine, vert, R, C, "b2bay")
-        || bayFallback(side, run, spine, vert, "b2bay");
+      if (run.kind !== runKind) continue;
+      const o = loopBayOutline(side, run, spine, vert, R, C, outlineKind)
+        || bayFallback(side, run, spine, vert, outlineKind);
       if (o) outlines.push(o);
     }
   }
   return outlines;
 }
 
-// Derive the B2 bay background shading: for each B2 wallgroup, the
-// exposed-edge loop at lattice points (WALL_LINE_INSET past the bay
-// line). Covers only the wallgroup's own tiles, following every step.
-function deriveB2BayFills(grid, borderRuns) {
+// Bay background shading for one run kind ("B2" / "B3"): the exposed-edge
+// loop at lattice points (WALL_LINE_INSET past the bay line). Covers only
+// the wallgroup's own tiles, following every step. `grid` supplies only
+// the dimensions.
+function deriveBayFills(grid, borderRuns, runKind) {
   const R = grid.length;
   const C = grid[0].length;
+  const outlineKind = runKind.toLowerCase() + "bay"; // "b2bay" / "b3bay"
   const outlines = [];
   for (const side of ["top", "bottom", "left", "right"]) {
     for (const run of borderRuns[side]) {
-      if (run.kind !== "B2") continue;
-      outlines.push(...loopFillOutlines(side, run, R, C, "b2bay"));
-    }
-  }
-  return outlines;
-}
-
-// Derive the B3 bay background shading: for each B3 wallgroup, the
-// exposed-edge loop at lattice points — only this wallgroup's wall
-// tiles, following every step (no canvas-facing interior, no floor).
-function deriveB3BayFills(grid, borderRuns) {
-  const R = grid.length;
-  const C = grid[0].length;
-  const outlines = [];
-  for (const side of ["top", "bottom", "left", "right"]) {
-    for (const run of borderRuns[side]) {
-      if (run.kind !== "B3") continue;
-      outlines.push(...loopFillOutlines(side, run, R, C, "b3bay"));
-    }
-  }
-  return outlines;
-}
-
-// Derive the B3 bay lines: the exposed-edge polyline for B3
-// wallgroups (same loop-based construction as B2, kept separate so
-// the two can be adjusted independently).
-function deriveB3BayLines(grid, borderRuns) {
-  const R = grid.length;
-  const C = grid[0].length;
-  const T = CONFIG.NATIVE_TILE;
-  const S = 5.5 / T;
-  const isVert = (side) => side === "left" || side === "right";
-  const outlines = [];
-  for (const side of ["top", "bottom", "left", "right"]) {
-    const vert = isVert(side);
-    const spine = vert
-      ? (side === "left" ? S : C - S)
-      : (side === "top" ? S : R - S);
-    for (const run of borderRuns[side]) {
-      if (run.kind !== "B3") continue;
-      const o = loopBayOutline(side, run, spine, vert, R, C, "b3bay")
-        || bayFallback(side, run, spine, vert, "b3bay");
-      if (o) outlines.push(o);
+      if (run.kind !== runKind) continue;
+      outlines.push(...loopFillOutlines(side, run, R, C, outlineKind));
     }
   }
   return outlines;
@@ -1438,8 +1245,9 @@ function deriveB3BayLines(grid, borderRuns) {
 // True for the tile just off the grid on a tunnel line — the step that
 // carries an entity from one side of the map to the other.
 function isTunnelExit(r, c) {
-  const R = CONFIG.GRID_ROWS;
-  const C = CONFIG.GRID_COLS;
+  if (!tunnels) return false;
+  const R = view.GRID_ROWS;
+  const C = view.GRID_COLS;
   if (c === -1 || c === C) return tunnels.rows.includes(r);
   if (r === -1 || r === R) return tunnels.cols.includes(c);
   return false;
@@ -1451,7 +1259,11 @@ function isTunnelExit(r, c) {
 function resolveFruitSpawns(notes) {
   const fs = notes && notes.fruit_spawns;
   if (!Array.isArray(fs)) return [];
-  return fs.map((p) => ({ row: p[0], col: p[1] }));
+  // Only well-formed [row, col] integer pairs are accepted; malformed
+  // entries are skipped rather than producing undefined spawns.
+  return fs.filter((p) => Array.isArray(p) && p.length === 2
+    && Number.isInteger(p[0]) && Number.isInteger(p[1]))
+    .map((p) => ({ row: p[0], col: p[1] }));
 }
 
 // True when the tile is in a tunnel pink zone: an intersection-less
@@ -1476,8 +1288,9 @@ function isInRedZone(r, c) {
 // [row, col], or null on an unexpected state (the caller resets the
 // entity to a safe position).
 function applyWrap(r, c, entity) {
-  const R = CONFIG.GRID_ROWS;
-  const C = CONFIG.GRID_COLS;
+  if (!tunnels || !grid) return null;
+  const R = view.GRID_ROWS;
+  const C = view.GRID_COLS;
   // In-range: pass the (possibly fractional) fields through un-floored, so a
   // fractional start (e.g. the centerline 13.5) does not snap to an integer
   // tile on the first move.
@@ -1508,6 +1321,7 @@ function loadLevel(level) {
   game.level = level;
   // 80s has a single map, reused for every level (including the kill screen).
   const map = (game.mapMode === "80s") ? currentMaps[0] : currentMaps[level - 1];
+  if (!map) return;
   game.mapId = map.id;
   applyMapData(map);
 }

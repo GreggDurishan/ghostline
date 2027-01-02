@@ -8,6 +8,24 @@
   --accent-2: #ff2d78;
   --text: #e8e8f2;
   --text-dim: #8a8aa8;
+  /* Fallbacks until fitCanvas() first sets them on <html>. */
+  --fit-w: 92vw;
+  --panel-offset: 0px;
+}
+
+html {
+  overscroll-behavior: none;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Bar-hidden lock (render.js adds .bar-hidden to <html> while
+   scrollY > 0): once the address bar is hidden, no touch swipe
+   may scroll the page back to 0 and reshow it. Panel bodies
+   keep their own touch-action: pan-y below, unaffected. */
+html.bar-hidden,
+html.bar-hidden body {
+  touch-action: none;
 }
 
 * {
@@ -16,32 +34,150 @@
 
 body {
   margin: 0;
-  min-height: 100dvh;
-  height: 100dvh;
-  overflow: hidden;
+  /* 1px taller than the visible viewport, so the document can scroll
+     1px — enough for mobile browsers to hide their address bar on
+     a natural swipe (the nudge in render.js is a bonus). fitCanvas()
+     still sizes header + canvas to the visualViewport, so the extra
+     pixel is a bare spacer at the bottom. touch-action: pan-y
+     lets swipes on the header/title/padding scroll the page;
+     once scrollY > 0, the .bar-hidden lock (render.js) switches
+     html/body to touch-action: none so a swipe cannot scroll
+     back up and reshow the bar; touch-action: none stays on
+     #game-area / #game so joystick drags do not scroll.
+     overscroll-behavior: none still blocks pull-to-refresh
+     and bounce. */
+  height: calc(100dvh + 1px);
+  overscroll-behavior: none;
+  touch-action: pan-y;
   background: var(--bg);
   background-image: radial-gradient(circle at 50% 0%, #16162a 0%, var(--bg) 70%);
   color: var(--text);
   font-family: "Courier New", Courier, "Lucida Console", Consolas, monospace;
   display: flex;
   justify-content: center;
-  padding: 12px;
+  /* Padding is only the safe-area insets (0 on non-notch phones), so
+     the header sits at the top edge — offset by safe-area-inset-top
+     on notch phones — and fitCanvas() can size the canvas to the
+     full viewport width and down to the bottom edge. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 .game-shell {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 0;
   flex: 1;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
+
+/* Title (first child of .game-shell): horizontal above the header in
+   top mode. Font size is proportional to --fit-w, clamped 16px–28px;
+   letter-spacing is proportional to --fit-w and uncapped. Width set
+   inline by fitCanvas() to the canvas width. */
+.game-title {
+  margin: 0;
+  width: 100%;
+  text-align: center;
+  font-size: clamp(16px, calc(var(--fit-w) * 0.0417), 28px);
+  letter-spacing: calc(var(--fit-w) * 0.0119);
+  text-transform: uppercase;
+  color: var(--accent);
+  text-shadow: 0 0 12px rgba(0, 229, 255, 0.7);
+}
+.game-title .title-letter:last-child { letter-spacing: 0; }
 
 /* Header row: square controls button left, HUD, square info button right; width = canvas width (set by fitCanvas()). */
 .header-row {
   display: flex;
   align-items: stretch;
-  gap: 12px;
+  gap: calc(var(--fit-w) * 0.02);
   width: 100%;
+}
+
+/* Side mode (fitCanvas() adds .header-side to .game-shell when
+   height-limited): header becomes a vertical stack left of the canvas —
+   controls button top, the four stats stacked, info button bottom
+   (directly below the stats). Natural height only: no stretch to
+   fitH, so the stack is top-aligned with the canvas. Width and
+   natural height are set inline by fitCanvas(). Buttons are
+   horizontally centered against the widest content (the HUD stats). */
+.game-shell.header-side {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: center;
+  gap: calc(var(--fit-w) * 0.02);
+}
+
+/* Side mode: title letters stacked downward, left of the header —
+   upright single letters, one per line (no rotated writing-mode).
+   fitCanvas() sets inline font-size = header natural height / 9
+   and inline height = header natural height (each letter flex:1 1 0
+   fills 1/9 of that height, line-height 1); width is the natural
+   single-letter width at that font-size. Top-aligned with the
+   header stack (same 2% top margin as the header row). */
+.game-shell.header-side .game-title {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: auto;
+  margin-top: calc(var(--fit-w) * 0.02);
+  letter-spacing: 0;
+  line-height: 1;
+}
+.game-shell.header-side .game-title .title-letter {
+  display: block;
+  flex: 1 1 0;
+  letter-spacing: 0;
+}
+
+.game-shell.header-side .header-row {
+  flex-direction: column;
+  align-items: center;
+  width: auto;
+  /* Top margin before the controls button (same 2% of --fit-w
+     proportion as the gaps); stack stays top-aligned otherwise. */
+  margin-top: calc(var(--fit-w) * 0.02);
+}
+
+.game-shell.header-side .controls-btn,
+.game-shell.header-side .info-btn {
+  align-self: center;
+}
+
+/* Side mode: when the fit is width-limited (fitH < availHFree),
+   the canvas is vertically centered in the shell; when the canvas
+   fills the full height this is a no-op. Only #game-area centers —
+   the title and header stack stay top-aligned (align-items:
+   flex-start on the shell, plus their 2% top margin). */
+.game-shell.header-side #game-area {
+  align-self: center;
+}
+
+/* Side mode, canvas-centered (fitCanvas() adds .canvas-centered
+   when the left leftover can hold the title/header stack): the row
+   starts at the left edge and an inline margin-left on .game-title
+   (canvasCenteredLeft - stack width) puts the leftover BEFORE the
+   stack, so the title/header sit immediately left of the canvas
+   (shell gap handles header|canvas spacing) and the canvas sits
+   at (availW - fitW) / 2, centered in the window. Without the
+   class the block stays centered (justify-content: center),
+   as before. */
+.game-shell.header-side.canvas-centered {
+  justify-content: flex-start;
+}
+
+.game-shell.header-side .hud {
+  flex-direction: column;
+  flex: 0 0 auto;
+  align-self: stretch;
+}
+
+.game-shell.header-side .hud .stat {
+  flex: 0 0 auto;
 }
 
 .info-btn {
@@ -50,9 +186,10 @@ body {
   align-items: center;
   justify-content: center;
   line-height: 1;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
+  /* Fixed 44px touch target. */
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
   align-self: stretch;
   color: var(--text);
   background: var(--panel);
@@ -61,7 +198,7 @@ body {
   cursor: pointer;
 }
 
-.info-btn svg { color: var(--accent); }
+.info-btn svg { color: var(--accent); width: 60%; height: 60%; }
 .info-btn:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
 .info-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
 
@@ -71,9 +208,10 @@ body {
   align-items: center;
   justify-content: center;
   line-height: 1;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
+  /* Fixed 44px touch target. */
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
   align-self: stretch;
   color: var(--text);
   background: var(--panel);
@@ -82,7 +220,7 @@ body {
   cursor: pointer;
 }
 
-.controls-btn svg { color: var(--accent); }
+.controls-btn svg { color: var(--accent); width: 60%; height: 60%; }
 .controls-btn:hover { border-color: var(--accent); box-shadow: 0 0 8px rgba(0, 229, 255, 0.4); }
 .controls-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
 
@@ -110,20 +248,21 @@ body {
 
 .info-panel.open {
   left: 50%;
-  margin-left: calc(-0.5 * min(92vw, 560px));
-  width: min(92vw, 560px);
-  /* Hug content, capped at the canvas wrapper height (not 100dvh: the
-     wrapper starts below the HUD, so 100dvh would push the footer below
-     the viewport). Tall content scrolls in the body; the footer stays
-     in-flow. */
+  margin-left: calc(-0.5 * min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right)), 560px));
+  width: min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right)), 560px);
+  /* Hug content, capped at the viewport below #game-area's top (via
+     --panel-offset, set by fitCanvas(): header height in top mode,
+     canvas centering offset in side mode). Tall content scrolls in
+     the body; the footer stays in-flow. */
   height: auto;
-  max-height: 100%;
+  max-height: calc(100dvh - var(--panel-offset));
   opacity: 1;
   visibility: visible;
 }
 
-/* Overlay controls panel — absolute inside the canvas wrapper. Mirrors the
-   info panel, but anchored at the controls button (top-left): it grows
+/* Overlay controls panel — absolute inside the canvas wrapper. Mirrors
+   the info panel, collapsed at the wrapper's top-left corner (not at
+   the controls button, which sits outside the wrapper): it grows
    down and to the right to the centered position. */
 .controls-panel {
   position: absolute;
@@ -148,11 +287,12 @@ body {
 
 .controls-panel.open {
   left: 50%;
-  margin-left: calc(-0.5 * min(92vw, 560px));
-  width: min(92vw, 560px);
-  /* Same as the info panel: hug content, capped at wrapper height. */
+  margin-left: calc(-0.5 * min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right)), 560px));
+  width: min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right)), 560px);
+  /* Same as the info panel: hug content, capped at the viewport below
+     #game-area's top (via --panel-offset, set by fitCanvas()). */
   height: auto;
-  max-height: 100%;
+  max-height: calc(100dvh - var(--panel-offset));
   opacity: 1;
   visibility: visible;
 }
@@ -213,6 +353,8 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 0;
+  /* Panels still scroll vertically despite body touch-action: none. */
+  touch-action: pan-y;
 }
 
 /* Bottom-right Close button for both overlay panels. In-flow as the last
@@ -286,6 +428,8 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 0;
+  /* Panels still scroll vertically despite body touch-action: none. */
+  touch-action: pan-y;
 }
 
 .info-section {
@@ -415,7 +559,8 @@ body {
 
 .control select {
   font-family: inherit;
-  font-size: 14px;
+  /* 16px prevents iOS focus-zoom on tap. */
+  font-size: 16px;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--frame);
@@ -542,6 +687,8 @@ body {
 .volume-row input[type="range"] {
   flex: 1;
   min-width: 0;
+  /* 16px prevents iOS focus-zoom on tap. */
+  font-size: 16px;
 }
 .volume-pct {
   min-width: 3ch;
@@ -568,7 +715,7 @@ body {
 }
 
 .volume-btn.muted {
-  color: var(--text-dim);
+  color: var(--accent-2);
 }
 
 .volume-btn.muted .vol-wave {
@@ -582,21 +729,24 @@ body {
 /* HUD */
 .hud {
   display: flex;
-  gap: 12px;
+  gap: calc(var(--fit-w) * 0.02);
   flex: 1;
   min-width: 0;
 }
 
-.stat {
-  flex: 1;
+.hud .stat {
+  flex: 1 1 0;
+  min-width: 0;
   background: var(--panel);
   border: 1px solid var(--frame);
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: calc(var(--fit-w) * 0.008) calc(var(--fit-w) * 0.012);
   display: flex;
+  flex-direction: column;
+  gap: calc(var(--fit-w) * 0.005);
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  text-align: center;
 }
 
 .stat-label {
@@ -606,11 +756,24 @@ body {
   color: var(--text-dim);
 }
 
-.stat-value {
-  font-size: 18px;
+/* Header HUD sizing is proportional to --fit-w (floored/capped); the
+   panel .stat-labels keep their fixed size above. */
+.hud .stat-label {
+  font-size: clamp(8px, calc(var(--fit-w) * 0.02), 11px);
+  letter-spacing: calc(var(--fit-w) * 0.004);
+  text-transform: uppercase;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.hud .stat-value {
+  font-size: clamp(11px, calc(var(--fit-w) * 0.032), 18px);
   font-weight: bold;
   color: var(--accent-2);
   text-shadow: 0 0 8px rgba(255, 45, 120, 0.6);
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 /* Canvas frame — sized to fit the canvas at its true pixel size
@@ -629,7 +792,14 @@ body {
   border-radius: 8px;
   box-shadow: 0 0 24px rgba(0, 229, 255, 0.25), inset 0 0 18px rgba(0, 0, 0, 0.8);
   touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
+/* Focus is returned here after a panel closes, but the default outline
+   would glow around the whole canvas; input is window-level, so no
+   visual focus indicator is needed. */
+#game:focus { outline: none; }
 
 /* Floating joystick indicator: translucent neutral base plate (96px = 2x
    travel) centred on the anchor, a dark lever stick from the anchor to
@@ -705,6 +875,9 @@ body {
 }
 
 /* Overlays */
+/* Overlays sit over #game-area only; all sizes scale purely with --fit-w
+   (ratios = desktop px / 672), with no readable-minimum floors, so they
+   shrink proportionally on small canvases. */
 .overlay {
   position: absolute;
   inset: 0;
@@ -712,17 +885,17 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: calc(var(--fit-w) * 0.021);
   text-align: center;
   background: rgba(5, 5, 12, 0.82);
   border-radius: 8px;
-  padding: 20px;
+  padding: calc(var(--fit-w) * 0.03);
 }
 
 .overlay-title {
   margin: 0;
-  font-size: clamp(48px, 9vw, 72px);
-  letter-spacing: 6px;
+  font-size: calc(var(--fit-w) * 0.107);
+  letter-spacing: calc(var(--fit-w) * 0.009);
   text-transform: uppercase;
   color: var(--accent);
   text-shadow: 0 0 14px rgba(0, 229, 255, 0.8);
@@ -730,25 +903,19 @@ body {
 
 .overlay-subtitle {
   margin: 0;
-  font-size: 22px;
+  font-size: calc(var(--fit-w) * 0.033);
   color: var(--accent-2);
   text-shadow: 0 0 8px rgba(255, 45, 120, 0.6);
 }
 
 /* Lift the (two-line) subtitle slightly so it reads higher between the
    title and the button, measured from the center of its height. */
-#start-overlay .overlay-subtitle { transform: translateY(-8px); }
+#start-overlay .overlay-subtitle { transform: translateY(calc(var(--fit-w) * -0.012)); }
 
-
-.overlay-hint {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-dim);
-}
 
 .overlay-final {
   margin: 0;
-  font-size: 16px;
+  font-size: calc(var(--fit-w) * 0.024);
   color: var(--text);
 }
 
@@ -760,24 +927,25 @@ body {
 
 .overlay-btn {
   font-family: inherit;
-  font-size: 24px;
+  font-size: calc(var(--fit-w) * 0.036);
   font-weight: bold;
-  letter-spacing: 3px;
+  letter-spacing: calc(var(--fit-w) * 0.0045);
   text-transform: uppercase;
   color: #05050c;
   background: var(--accent);
   border: none;
   border-radius: 6px;
-  padding: 10px 26px;
+  padding: calc(var(--fit-w) * 0.015) calc(var(--fit-w) * 0.039);
+  min-height: calc(var(--fit-w) * 0.07);
   cursor: pointer;
   box-shadow: 0 0 16px rgba(0, 229, 255, 0.6);
   transition: transform 0.1s ease, box-shadow 0.1s ease;
 }
 
 .btn-hint {
-  font-size: 18px;
+  font-size: calc(var(--fit-w) * 0.027);
   font-weight: normal;
-  letter-spacing: 1px;
+  letter-spacing: calc(var(--fit-w) * 0.0015);
   text-transform: none;
   color: rgba(5, 5, 12, 0.55);
 }
@@ -821,12 +989,14 @@ body {
   display: none;
 }
 
-/* Responsive */
-@media (max-width: 480px) {
-  body { padding: 8px 0; }
-  .hud { gap: 8px; }
-  .stat { padding: 4px 6px; }
-  .stat-value {
-    font-size: 16px;
-  }
+/* Touch devices have no keyboard hints: hide the "(Press ...)" hints. */
+@media (pointer: coarse) {
+  .panel-key-hint { display: none; }
+}
+
+/* Reduced motion: no panel transition, no overlay-button hover scale. */
+@media (prefers-reduced-motion: reduce) {
+  .info-panel, .controls-panel { transition: none; }
+  .overlay-btn { transition: none; }
+  .overlay-btn:hover, .overlay-btn:active { transform: none; }
 }

@@ -15,37 +15,281 @@ function setCanvasSize(w, h) {
 // size that fits the viewport, preserving the map's aspect (mapAspect, set by
 // applyMapData; initial backing dims 672x736 before any map loads). Routes
 // through setCanvasSize() so the render caches are rebuilt. Runs at load and
-// on every map load; window resize is debounced 100ms.
+// on every map load, and immediately on every size change (resize,
+// orientationchange, visualViewport resize).
+//
+// Header placement: width-limited viewports keep the header row above the
+// canvas (top mode, unchanged). Height-limited viewports flip it to a
+// vertical stack left of the canvas (side mode: controls button top, the
+// four stats stacked, info button directly below them; header height =
+// natural content height, top-aligned with the canvas, width = natural
+// content width, buttons centered against the stats). The decision uses the full vertical
+// budget (vh minus safe-area padding, no header height in side mode)
+// against availW, with a +/-4% hysteresis band around the aspect
+// threshold so mobile URL-bar show/hide does not flicker the mode while
+// tilt/orientation still flips it decisively. The mode class is set on
+// .game-shell BEFORE measuring, so the measurement passes measure the
+// flipped layout.
+//   Top mode: two passes measuring header height and title height at a
+//     preliminary --fit-w, then recomputing the fit at that width
+//     (header/title heights depend on --fit-w). Title width is set
+//     inline to fitW, height left natural.
+//   Side mode: two passes mirroring that, measuring header natural
+//     HEIGHT first, then sizing the title from it (font-size =
+//     headerHeight / 9, inline height = headerHeight, each letter
+//     flex:1 1 0 in a line-height 1 flex column) and measuring
+//     the title WIDTH at that font-size (font-size affects width),
+//     subtracting header + title widths (plus the two horizontal
+//     gaps, 2% of --fit-w each) from availW before fitting. Inline
+//     title and header width/height are cleared before measuring so
+//     each pass measures natural content (a stale inline width from
+//     top mode would otherwise be returned instead of the natural
+//     width, and the loop would never converge on return flips).
+//     After the passes, --fit-w is set to the final fitW, the
+//     header height is re-measured, the title font-size/height are
+//     recomputed from it, and both are set inline only then
+//     (header: no stretch to fitH). If the height-matched font-size
+//     would make the title too wide for availW, it is scaled down
+//     proportionally to fit (height-matching first). The final
+//     measurement can grow header/title widths (header height
+//     depends on --fit-w), so fitW is recomputed from the final
+//     measurement and the measurement repeated until fitW is
+//     stable — the published fit and inline sizes must match the
+//     measured widths, or the block-centered row overflows availW.
+// Publishes --fit-w and --panel-offset (padding + title + header +
+// gap in top mode; padding + the canvas vertical-centering offset
+// in side mode, where #game-area is vertically centered when
+// fitH < availHFree) for the open panels' max-height.
+let headerSide = false;
 function fitCanvas() {
   const headerRow = document.getElementById("header-row");
+  const titleEl = document.getElementById("game-title");
   const gameArea = document.getElementById("game-area");
   if (!headerRow || !gameArea) return;
+  // A refit invalidates any active joystick drag (stale anchor rect):
+  // drop it before resizing. Guarded like player.js's use — render.js
+  // loads before input-ui.js, so endJoystick is undefined on the first fit.
+  if (typeof endJoystick === "function") endJoystick();
   const aspect = (typeof mapAspect === "number" && mapAspect > 0) ? mapAspect : 672 / 736;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const headerH = headerRow.getBoundingClientRect().height;
-  const gap = 8; // .game-shell gap between header row and canvas wrapper.
+  const gap = 0; // .game-shell gap between header row and canvas wrapper (top mode: none).
   const pad = getComputedStyle(document.body);
-  // clientWidth/clientHeight exclude the scrollbar — innerWidth/innerHeight
-  // include it, which oversized the canvas in Firefox Responsive Design Mode.
+  // clientWidth excludes the scrollbar — innerWidth includes it, which
+  // oversized the canvas in Firefox Responsive Design Mode. Height uses the
+  // visible viewport (visualViewport.height, when available) so a hidden
+  // mobile URL bar enlarges the fit on the immediate visualViewport resize;
+  // falls back to clientHeight / innerHeight when visualViewport is absent.
   const vw = document.documentElement.clientWidth || window.innerWidth;
-  const vh = document.documentElement.clientHeight || window.innerHeight;
+  const vh = (window.visualViewport && window.visualViewport.height)
+    ? window.visualViewport.height
+    : (document.documentElement.clientHeight || window.innerHeight);
+  const padTop = parseFloat(pad.paddingTop);
+  const padBottom = parseFloat(pad.paddingBottom);
   const availW = vw - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
-  const availH = vh - headerH - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom) - gap;
-  const fitW = Math.max(1, Math.min(availW, availH * aspect));
-  const fitH = fitW / aspect;
+  // Mode decision with +/-4% hysteresis around the aspect threshold.
+  const availHFree = vh - padTop - padBottom;
+  const threshold = availHFree * aspect;
+  if (!headerSide) {
+    if (availW > threshold * 1.04) headerSide = true;
+  } else if (availW <= threshold * 0.96) {
+    headerSide = false;
+  }
+  // Set the mode before measuring so the passes measure the flipped layout.
+  const shell = headerRow.parentElement;
+  if (shell) shell.classList.toggle("header-side", headerSide);
+  let fitW = Math.max(1, availW);
+  let headerH = 0;
+  let headerW = 0;
+  let titleH = 0;
+  let titleW = 0;
+  // Clear stale inline sizing from the previous mode/fit before
+  // measuring, so passes measure natural content, not a forced width.
+  headerRow.style.width = "";
+  headerRow.style.height = "";
+  gameArea.style.marginLeft = "";
+  if (shell) shell.classList.remove("canvas-centered");
+  if (titleEl) { titleEl.style.width = ""; titleEl.style.height = ""; titleEl.style.fontSize = ""; titleEl.style.marginLeft = ""; }
+  // Side mode: size the title to the header's natural height.
+  // font-size = headerHeight / 9, inline height = headerHeight (nine
+  // flex:1 1 0 letters, line-height 1); width is then measured at
+  // that font-size. Caps font-size proportionally only if the
+  // resulting title width would leave no room in availW.
+  function sizeSideTitle(headerHeight, headerWidth, gapPx) {
+    if (!titleEl) return 0;
+    let fontSize = Math.max(1, headerHeight / 9);
+    titleEl.style.width = "";
+    titleEl.style.height = headerHeight + "px";
+    titleEl.style.fontSize = fontSize + "px";
+    let w = titleEl.getBoundingClientRect().width;
+    const maxTitleW = Math.max(1, availW - headerWidth - 2 * gapPx - 1);
+    if (w > maxTitleW) {
+      fontSize = Math.max(1, fontSize * (maxTitleW / w));
+      titleEl.style.fontSize = fontSize + "px";
+      w = titleEl.getBoundingClientRect().width;
+    }
+    return w;
+  }
+  if (headerSide) {
+    for (let pass = 0; pass < 2; pass++) {
+      document.documentElement.style.setProperty("--fit-w", fitW + "px");
+      headerW = headerRow.getBoundingClientRect().width;
+      headerH = headerRow.getBoundingClientRect().height;
+      const gapPx = fitW * 0.02; // .game-shell.header-side gap (2% of --fit-w).
+      titleW = sizeSideTitle(headerH, headerW, gapPx);
+      // Two gaps: title|header and header|canvas.
+      const availWCanvas = Math.max(1, availW - titleW - headerW - 2 * gapPx);
+      fitW = Math.max(1, Math.min(availWCanvas, availHFree * aspect));
+    }
+  } else {
+    for (let pass = 0; pass < 2; pass++) {
+      document.documentElement.style.setProperty("--fit-w", fitW + "px");
+      headerH = headerRow.getBoundingClientRect().height;
+      if (titleEl) titleH = titleEl.getBoundingClientRect().height;
+      const availH = vh - titleH - headerH - padTop - padBottom - gap;
+      fitW = Math.max(1, Math.min(availW, availH * aspect));
+    }
+  }
+  let fitH = fitW / aspect;
+  document.documentElement.style.setProperty("--fit-w", fitW + "px");
   setCanvasSize(Math.round(fitW * dpr), Math.round(fitH * dpr));
   canvas.style.width = fitW + "px";
   canvas.style.height = fitH + "px";
   gameArea.style.width = fitW + "px";
   gameArea.style.height = fitH + "px";
-  headerRow.style.width = fitW + "px";
+  if (headerSide) {
+    // Final inline sizing only after a natural measurement at the
+    // final --fit-w: clear inline sizing, re-measure the header's
+    // natural width/height, recompute the title font-size/height
+    // from that height, then recompute fitW from those measured
+    // widths. If fitW changes, the measurement was taken at a
+    // stale --fit-w, so re-publish, resize, and re-measure until
+    // fitW is stable (within 0.5px); only then set both inline.
+    let headerNaturalH = 0;
+    let measuredAtFitW = false;
+    for (let iter = 0; iter < 5; iter++) {
+      headerRow.style.width = "";
+      headerRow.style.height = "";
+      if (titleEl) { titleEl.style.width = ""; titleEl.style.height = ""; titleEl.style.fontSize = ""; }
+      headerW = headerRow.getBoundingClientRect().width;
+      headerNaturalH = headerRow.getBoundingClientRect().height;
+      titleW = sizeSideTitle(headerNaturalH, headerW, fitW * 0.02);
+      const newFitW = Math.max(
+        1,
+        Math.min(availW - titleW - headerW - 2 * (fitW * 0.02), availHFree * aspect)
+      );
+      if (Math.abs(newFitW - fitW) < 0.5) { measuredAtFitW = true; break; }
+      fitW = newFitW;
+      fitH = fitW / aspect;
+      document.documentElement.style.setProperty("--fit-w", fitW + "px");
+      setCanvasSize(Math.round(fitW * dpr), Math.round(fitH * dpr));
+      canvas.style.width = fitW + "px";
+      canvas.style.height = fitH + "px";
+      gameArea.style.width = fitW + "px";
+      gameArea.style.height = fitH + "px";
+    }
+    if (!measuredAtFitW) {
+      // Iteration cap reached without convergence: one last
+      // measurement at the final --fit-w so inline sizes match it.
+      headerRow.style.width = "";
+      headerRow.style.height = "";
+      if (titleEl) { titleEl.style.width = ""; titleEl.style.height = ""; titleEl.style.fontSize = ""; }
+      headerW = headerRow.getBoundingClientRect().width;
+      headerNaturalH = headerRow.getBoundingClientRect().height;
+      titleW = sizeSideTitle(headerNaturalH, headerW, fitW * 0.02);
+    }
+    headerRow.style.width = headerW + "px";
+    headerRow.style.height = headerNaturalH + "px";
+    if (titleEl) {
+      titleEl.style.width = titleW + "px";
+      // Inline height and font-size already set by sizeSideTitle.
+    }
+    // Center the canvas itself (not the block) when the left
+    // leftover can hold the title/header stack: canvasCenteredLeft
+    // = (availW - fitW) / 2 must be >= titleW + headerW + 2 gaps.
+    // Then margin-left on the title (first child) =
+    // canvasCenteredLeft - stack width, so the leftover sits
+    // BEFORE the stack and the stack sits immediately left of the
+    // canvas (shell gap handles header|canvas spacing); the
+    // canvas keeps no margin. .canvas-centered switches the row
+    // to flex-start; otherwise keep the block-centered layout
+    // (no overlap).
+    const stackW = titleW + headerW + 2 * (fitW * 0.02);
+    const canvasCenteredLeft = (availW - fitW) / 2;
+    gameArea.style.marginLeft = "";
+    if (canvasCenteredLeft >= stackW) {
+      if (titleEl) titleEl.style.marginLeft = (canvasCenteredLeft - stackW) + "px";
+      if (shell) shell.classList.add("canvas-centered");
+    } else {
+      if (titleEl) titleEl.style.marginLeft = "";
+      if (shell) shell.classList.remove("canvas-centered");
+    }
+  } else {
+    gameArea.style.marginLeft = "";
+    if (titleEl) titleEl.style.marginLeft = "";
+    if (shell) shell.classList.remove("canvas-centered");
+    headerRow.style.width = fitW + "px";
+    headerRow.style.height = "";
+    if (titleEl) {
+      titleEl.style.width = fitW + "px";
+      titleEl.style.height = "";
+      titleEl.style.fontSize = "";
+    }
+  }
+  // Panels are absolute inside #game-area (top: 0), so the offset
+  // is #game-area's top in viewport terms: padTop + title + header
+  // + gap in top mode; in side mode padTop + the vertical
+  // centering offset (availHFree - fitH) / 2 when fitH is below
+  // the vertical budget (#game-area align-self: center), else 0.
+  document.documentElement.style.setProperty(
+    "--panel-offset",
+    headerSide
+      ? (padTop + Math.max(0, (availHFree - fitH) / 2)) + "px"
+      : (padTop + titleH + headerH + gap) + "px"
+  );
 }
 
-let fitResizeTimer = null;
-window.addEventListener("resize", () => {
-  clearTimeout(fitResizeTimer);
-  fitResizeTimer = setTimeout(fitCanvas, 100);
-});
+window.addEventListener("resize", fitCanvas);
+window.addEventListener("orientationchange", fitCanvas);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", fitCanvas);
+}
+
+// Mobile address-bar hiding: the page is 1px taller than the
+// viewport (body height: calc(100dvh + 1px) in style.css), so a
+// natural swipe scrolls it and mobile browsers collapse their
+// address bar (touch-action: pan-y on html/body, none on the
+// game area). This nudge is a bonus: scroll 1px only while
+// scrollY is 0, so it fires once on load / first touch and
+// re-fires only if the page scrolls back to the top. The
+// collapse fires a visualViewport resize, which refits the
+// canvas via fitCanvas() above.
+// Lock: while scrollY > 0 (bar hidden), .bar-hidden on <html>
+// switches html/body to touch-action: none, so a touch swipe
+// cannot scroll back up and reshow the bar. A scroll back to 0
+// (keyboard/wheel) removes the class, restoring pan-y. The
+// lock is re-checked after every nudge and on every scroll.
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+function syncBarHiddenLock() {
+  document.documentElement.classList.toggle("bar-hidden", window.scrollY > 0);
+}
+window.addEventListener("scroll", syncBarHiddenLock);
+function nudgeAddressBarHide() {
+  if (window.scrollY === 0) window.scrollTo(0, 1);
+  syncBarHiddenLock();
+}
+nudgeAddressBarHide();
+window.addEventListener("load", nudgeAddressBarHide);
+window.addEventListener("pointerdown", nudgeAddressBarHide);
+// Tilt: an orientation change can reset scrollY to 0 (dvh /
+// scrollable overflow change) and drop the lock, so re-nudge on
+// orientationchange and on window / visualViewport resize. The
+// guard (scrollY === 0) makes this a no-op when already at 1,
+// so a visualViewport resize caused by the nudge does not loop.
+window.addEventListener("resize", nudgeAddressBarHide);
+window.addEventListener("orientationchange", nudgeAddressBarHide);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", nudgeAddressBarHide);
+}
 
 // Star-field speckle: a deterministic field of tiny cyan-blue dots used as the
 // dark background texture. Drawn once over the whole canvas in drawMaze; the
@@ -85,7 +329,7 @@ function starRand(seed, i, salt) {
 // Tile size in canvas px (RD7): one native tile (NATIVE_TILE px) mapped onto
 // the canvas via scaleX()/scaleY(). Every per-element size (pellet/fruit/
 // score/poof/floor-rect/garble) uses this so it tracks the canvas instead of
-// the fixed CONFIG.TILE_SIZE.
+// the fixed view.TILE_SIZE.
 function tilePx() { return CONFIG.NATIVE_TILE * scaleX(); }
 function tilePy() { return CONFIG.NATIVE_TILE * scaleY(); }
 
@@ -96,6 +340,7 @@ function tilePy() { return CONFIG.NATIVE_TILE * scaleY(); }
 // Called from applyMapData (maps.js) and setCanvasSize (this file).
 let starStyles = [];      // RD3: per-star fillStyle strings (seed-deterministic)
 let floorGradient = null; // RD4: the background linear gradient (per canvas height)
+let borderB1C = null;    // B1/C interval lists per side for drawBorderLine (map-load only; [from,to] values are canvas-independent)
 function rebuildRenderCaches() {
   // RD3: star-field fillStyle strings. Each depends only on (seed, i), so the
   // field is identical for every map and every canvas size — rebuilt here
@@ -133,6 +378,15 @@ function rebuildRenderCaches() {
       outline._strokePx = px;
     }
   }
+  // B1/C interval lists for drawBorderLine: filter+map once per map load /
+  // resize instead of 8x per frame in drawBorderLine. Values are [from,to]
+  // tile indices only, so they do not depend on canvas size.
+  borderB1C = borderRuns ? {
+    top: borderRuns.top.filter((run) => run.kind === "B1" || run.kind === "C").map((run) => [run.from, run.to]),
+    bottom: borderRuns.bottom.filter((run) => run.kind === "B1" || run.kind === "C").map((run) => [run.from, run.to]),
+    left: borderRuns.left.filter((run) => run.kind === "B1" || run.kind === "C").map((run) => [run.from, run.to]),
+    right: borderRuns.right.filter((run) => run.kind === "B1" || run.kind === "C").map((run) => [run.from, run.to]),
+  } : null;
   // RD4: the background gradient depends only on canvas.height (the floor
   // tile list itself is built in maps.js as `floorTiles`).
   floorGradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
@@ -207,6 +461,10 @@ function drawWallOutline(outline) {
   // for open paths). No per-frame allocation here.
   const fillPts = outline._fillPx;
   const strokePts = outline._strokePx;
+  // Invariant: rebuildRenderCaches() sets _fillPx/_strokePx for every
+  // outline at map load / resize; a missing cache means the outline was
+  // mutated without a rebuild — skip rather than crash.
+  if (!fillPts || !strokePts) return;
   const trace = (px, closed) => {
     const n = px.length;
     ctx.beginPath();
@@ -269,24 +527,21 @@ function drawWallOutline(outline) {
 // (drawWallOutline over borderOutlines: the spine per side, parallel to the
 // canvas edge).
 function drawBorderLine() {
-  if (!borderRuns) return;
+  if (!borderRuns || !borderB1C) return;
   const R = grid.length, C = grid[0].length;
   const T = CONFIG.NATIVE_TILE;
   // B1+C runs per side (the shading strips): the runs that drawBorderLine
   // covers. C runs are single corner tiles; B1 runs are the floor-inboard
-  // stretches between them.
-  const brc = (side) =>
-    borderRuns[side].filter((run) => run.kind === "B1" || run.kind === "C")
-    .map((run) => [run.from, run.to]);
+  // stretches between them. Cached in rebuildRenderCaches (borderB1C).
   const r = T * CONFIG.WALL_CORNER_RADIUS * scaleX();
   // Corner tiles (the map's four corners) shared by two B1/C runs get a
   // rounded arc; the straight runs trim back to the arc's tangent points.
   const first = (iv) => iv.length > 0 && iv[0][0] === 0;
   const last = (iv, n) => iv.length > 0 && iv[iv.length - 1][1] === n;
-  const tl = first(brc("top")) && first(brc("left"));
-  const tr = last(brc("top"), C - 1) && first(brc("right"));
-  const bl = first(brc("bottom")) && last(brc("left"), R - 1);
-  const br = last(brc("bottom"), C - 1) && last(brc("right"), R - 1);
+  const tl = first(borderB1C.top) && first(borderB1C.left);
+  const tr = last(borderB1C.top, C - 1) && first(borderB1C.right);
+  const bl = first(borderB1C.bottom) && last(borderB1C.left, R - 1);
+  const br = last(borderB1C.bottom, C - 1) && last(borderB1C.right, R - 1);
   ctx.save();
   // Interior shading: fill from the canvas edge to native px 9.5 (a bit
   // beyond the 5.5 border line, the same WALL_LINE_INSET distance the
@@ -307,7 +562,7 @@ function drawBorderLine() {
   // The strips extend to the canvas edge at a shared corner (no trimming);
   // the rounded corner fill (drawn on top) covers the strip's sharp inner
   // corner with the arc, so the shading curves like the border line.
-  for (const [a, b] of brc("top")) {
+  for (const [a, b] of borderB1C.top) {
     const x0 = nativeToCanvasX(a * T);
     const x1 = (b === C - 1 && tr) ? canvas.width - shX
              : (a === 0 && tl) ? Math.max(nativeToCanvasX((b + 1) * T), shX)
@@ -315,14 +570,14 @@ function drawBorderLine() {
     ctx.fillRect(x0, 0, x1 - x0, shY);
   }
   // Bottom strip.
-  for (const [a, b] of brc("bottom")) {
+  for (const [a, b] of borderB1C.bottom) {
     const x0 = (a === 0 && bl) ? shX : nativeToCanvasX(a * T);
     const x1 = (b === C - 1 && br) ? canvas.width - shX : nativeToCanvasX((b + 1) * T);
     const y0 = nativeToCanvasY(R * T - 9.5);
     ctx.fillRect(x0, y0, x1 - x0, canvas.height - y0);
   }
   // Left strip.
-  for (const [a, b] of brc("left")) {
+  for (const [a, b] of borderB1C.left) {
     const y0 = nativeToCanvasY(a * T);
     const y1 = (b === R - 1 && bl) ? canvas.height - shY
              : (a === 0 && tl) ? Math.max(nativeToCanvasY((b + 1) * T), shY)
@@ -330,7 +585,7 @@ function drawBorderLine() {
     ctx.fillRect(0, y0, shX, y1 - y0);
   }
   // Right strip.
-  for (const [a, b] of brc("right")) {
+  for (const [a, b] of borderB1C.right) {
     const y0 = (a === 0 && tr) ? shY : nativeToCanvasY(a * T);
     const y1 = (b === R - 1 && br) ? canvas.height - shY : nativeToCanvasY((b + 1) * T);
     ctx.fillRect(canvas.width - shX, y0, shX, y1 - y0);
@@ -448,7 +703,9 @@ function drawDeathAnim() {
   // instead of the wall clock, so the anim stays in sync with the sim-time
   // deathPause even in a throttled tab.
   const age = deathAnimT;
-  if (age > deathAnim.duration + DEATH_POOF) { deathAnim = null; return; }
+  // Expiry is owned by update() (deathPause block clears deathAnim); this
+  // guard is a pure read, no self-clear.
+  if (age > deathAnim.duration + DEATH_POOF) return;
   // Same sprite size as drawPlayer (no size change / jump at death).
   const s = CONFIG.CHAR_SIZE * CONFIG.NATIVE_TILE * scaleX();
   const cx = nativeToCanvasX(deathAnim.x), cy = nativeToCanvasY(deathAnim.y);
@@ -503,7 +760,7 @@ function drawDeathAnim() {
       const n = 10;
       for (let i = 0; i < n; i++) {
         const a = (i / n) * Math.PI * 2 + 0.3;
-        const sp = 40 + (i % 3) * 10;
+        const sp = 40 + (i % 3) * 10; // native px/s, scaled to canvas px/s per axis
         ps.push({
           x: cx, y: cy,
           vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
@@ -527,50 +784,38 @@ function drawDeathAnim() {
   }
 }
 
-// Render-only: the score value earned by eating a ghost, shown at the eat
-// spot during the ghost-eaten pause — it rises half a tile and fades out
-// over the 1 s pause (neon style, matching the board's glow).
-function drawGhostEatScore() {
-  if (!ghostEatAnim) return;
-  const t = performance.now() / 1000;
-  const age = t - ghostEatAnim.t0;
-  if (age > CONFIG.GHOST_EATEN_PAUSE) { ghostEatAnim = null; return; }
-  const p = age / CONFIG.GHOST_EATEN_PAUSE; // 0..1
-  const x = nativeToCanvasX(ghostEatAnim.x);
-  const y = nativeToCanvasY(ghostEatAnim.y) - p * tilePx() * 0.5; // rise half a tile (RD7)
+// Shared render-only score popup: rises half a tile and fades out over
+// `duration` seconds (sim-time age, advanced in update(); expiry owned by
+// update()). Neon style, matching the board's glow.
+function drawScorePopup(popup, duration, color) {
+  if (!popup) return;
+  const age = popup.age; // sim-time age, advanced in update()
+  if (age > duration) return; // expiry owned by update()
+  const p = age / duration; // 0..1
+  const x = nativeToCanvasX(popup.x);
+  const y = nativeToCanvasY(popup.y) - p * tilePx() * 0.5; // rise half a tile (RD7)
   ctx.save();
   ctx.globalAlpha = 1 - p;
-  ctx.shadowColor = "#7df9ff";
+  ctx.shadowColor = color;
   ctx.shadowBlur = tilePx() * 0.4; // RD7
-  ctx.fillStyle = "#7df9ff";
+  ctx.fillStyle = color;
   ctx.font = `bold ${Math.round(tilePx() * 0.55)}px monospace`; // RD7
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(String(ghostEatAnim.value), x, y);
+  ctx.fillText(String(popup.value), x, y);
   ctx.restore();
 }
 
+// Render-only: the score value earned by eating a ghost, shown at the eat
+// spot during the ghost-eaten pause.
+function drawGhostEatScore() {
+  drawScorePopup(ghostEatAnim, CONFIG.GHOST_EATEN_PAUSE, "#7df9ff");
+}
+
 // Render-only: the points earned by eating a fruit, shown at the pickup spot
-// for ~1 s — rises half a tile and fades out (same style as the ghost-eat
-// score popup). No simulation pause.
+// for ~1 s. No simulation pause.
 function drawFruitScore() {
-  if (!fruitScore) return;
-  const t = performance.now() / 1000;
-  const age = t - fruitScore.t0;
-  if (age > CONFIG.FRUIT_SCORE_TIME) { fruitScore = null; return; }
-  const p = age / CONFIG.FRUIT_SCORE_TIME; // 0..1
-  const x = nativeToCanvasX(fruitScore.x);
-  const y = nativeToCanvasY(fruitScore.y) - p * tilePx() * 0.5; // rise half a tile (RD7)
-  ctx.save();
-  ctx.globalAlpha = 1 - p;
-  ctx.shadowColor = "#ffd9a0";
-  ctx.shadowBlur = tilePx() * 0.4; // RD7
-  ctx.fillStyle = "#ffd9a0";
-  ctx.font = `bold ${Math.round(tilePx() * 0.55)}px monospace`; // RD7
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(String(fruitScore.value), x, y);
-  ctx.restore();
+  drawScorePopup(fruitScore, CONFIG.FRUIT_SCORE_TIME, "#ffd9a0");
 }
 
 // Render-only target-display info: per-ghost corridor-following simulated
@@ -682,8 +927,8 @@ function drawTargetDisplay() {
   // is the ghost's actual position, then each arrival tile centre; breaks
   // marks segments split by a tunnel wrap (no connecting segment).
   const simulatePath = (g, startX, startY, target) => {
-    const R = CONFIG.GRID_ROWS;
-    const C = CONFIG.GRID_COLS;
+    const R = view.GRID_ROWS;
+    const C = view.GRID_COLS;
     const maxSteps = R * C * 4;
     let steps = 0;
     let loop = false;
@@ -870,14 +1115,13 @@ function startFruitBurst(x, y, color) {
       c: i % 2 === 0 ? color : "#ffffff",
     });
   }
-  fruitBurst = { t0: performance.now() / 1000, ps: ps };
+  fruitBurst = { age: 0, ps: ps }; // sim-time age, advanced in update()
 }
 
 function drawFruitBurst() {
   if (!fruitBurst) return;
-  const t = performance.now() / 1000;
-  const age = t - fruitBurst.t0;
-  if (age > 0.7) { fruitBurst = null; return; }
+  const age = fruitBurst.age; // sim-time age, advanced in update()
+  if (age > 0.7) return; // expiry owned by update()
   const k = age / 0.7;
   for (const p of fruitBurst.ps) {
     ctx.globalAlpha = 1 - k;
@@ -895,10 +1139,9 @@ function drawFruitBurst() {
 // (alpha = 0.85 * (1-k)^2 over 1.3 s), ported from the demo.
 function drawLevelClearFlash() {
   if (!levelClearFlash) return;
-  const t = performance.now() / 1000;
-  const age = t - levelClearFlash.t0;
+  const age = levelClearFlash.age; // sim-time age, advanced in update()
   const DUR = 1.3;
-  if (age >= DUR) { levelClearFlash = null; return; }
+  if (age >= DUR) return; // expiry owned by update()
   const k = age / DUR;
   ctx.globalAlpha = 0.85 * (1 - k) * (1 - k);
   ctx.fillStyle = "#fff";
@@ -1090,7 +1333,7 @@ function drawMaze() {
 
 function drawPellets(killScreen) {
   const T = tilePx(); // RD7: pellet sizes track the canvas scale
-  const C = CONFIG.GRID_COLS;
+  const C = view.GRID_COLS;
   const split = Math.floor(C / 2);
   ctx.save();
   ctx.shadowColor = "#3fd8ff";
@@ -1142,8 +1385,8 @@ function drawGarbleField() {
   // and pushed the rightmost square off-canvas.
   const w = tilePx();
   const h = tilePy();
-  const R = CONFIG.GRID_ROWS;
-  const C = CONFIG.GRID_COLS;
+  const R = view.GRID_ROWS;
+  const C = view.GRID_COLS;
   const split = Math.floor(C / 2);
   const t = performance.now() / 1000;
   ctx.save();
@@ -1388,7 +1631,7 @@ function drawPlayer() {
       else if (player.dir.dr < 0) key = "up";
       else key = "down";
     }
-    const face = GOD_FACES[key];
+    const face = GOD_FACES[key] || GOD_FACES.idle;
     const k = s / (face.bbox[3] - face.bbox[1]);
     ctx.save();
     ctx.translate(cx - ((face.bbox[0] + face.bbox[2]) / 2) * k,
@@ -1816,7 +2059,7 @@ function render() {
   drawGhosts();
   drawGhostEatScore(); // render-only: chain-value popup during the ghost-eaten pause
   drawDeathAnim(); // render-only: wedge-open + poof, drawn over the ghosts
-  drawLevelClearFlash(); // render-only: full-canvas flash, drawn last
+  drawLevelClearFlash(); // render-only: full-canvas flash over the board (before READY!)
   drawReady(); // render-only: READY! text at level start / after death
   updateHUD();
 }

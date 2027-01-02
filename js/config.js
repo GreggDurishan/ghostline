@@ -8,10 +8,8 @@ const PLAYER_SPEEDS = [7.5, 8.4375, 9.375, 8.4375];
 const PLAYER_FRIGHTENED_SPEEDS = [8.4375, 8.90625, 9.375, 8.4375];
 
 const CONFIG = {
-  // Grid / canvas (initial defaults; applyMapData() overwrites these per mode)
-  GRID_COLS: 21,
-  GRID_ROWS: 23,
-  TILE_SIZE: 32,
+  // Grid / canvas dimensions live in the mutable `view` object below
+  // (applyMapData() overwrites them per mode); CONFIG itself stays constant.
   // Wall outline stroke: thin line (like the house rim), rounded corners.
   WALL_LINE_WIDTH: 3,        // px
   WALL_CORNER_RADIUS: 0.5,   // fraction of a tile (scales with the canvas via scaleX)
@@ -37,8 +35,11 @@ const CONFIG = {
   // (see unit-C report). Was 8 (one full border tile).
   CROP: 4,
   // Per-mode tile size (px) so every mode renders at roughly the same canvas
-  // size: easy 15x17 -> 660x748, medium 21x23 -> 672x736, hard 27x29 -> 864x928,
-  // 80s 28x31 -> 672x744.
+  // size (full-grid cols x TILE_SIZE by rows x TILE_SIZE, pre-fit):
+  // easy 15x17 -> 660x748, medium 21x23 -> 672x736, hard 27x29 -> 864x928,
+  // 80s 28x31 -> 672x744. applyMapData() first assigns the cropped
+  // (cols-2) x TILE_SIZE by (rows-2) x TILE_SIZE backing size, then
+  // fitCanvas() resizes it to the viewport at the same aspect.
   TILE_SIZES: { easy: 44, medium: 32, hard: 32, "80s": 24 },
 
   // Speeds (tiles per second). Each entry is a per-level table indexed by
@@ -54,13 +55,14 @@ const CONFIG = {
     // level-independent (all bands).
     eyes:            [15, 15, 15, 15],
     // Elroy speeds: SU1 = the level's player (Pac-Man) speed; SU2 above
-    // player speed (7.96875 L1 / 8.8125 L2-4 / 9.84375 L5+).
+    // player speed (7.96875 L1 / 8.90625 L2-4 / 9.84375 L5+).
     chaserSU1:       PLAYER_SPEEDS,
-    chaserSU2:       [7.96875, 8.8125, 9.84375, 9.84375],
+    chaserSU2:       [7.96875, 8.90625, 9.84375, 9.84375],
   },
 
-  // Frightened duration (seconds) per level, L1–L18; 0 for L19+.
-  // Non-monotonic on purpose — do NOT smooth it.
+  // Frightened duration (seconds) per level, L1–L19 (19 entries); 0 at
+  // L17 and L19, and 0 for L20+ (frightenedDuration returns 0 past the
+  // array). Non-monotonic on purpose — do NOT smooth it.
   FRIGHTENED_DURATIONS: [6, 5, 4, 3, 2, 5, 2, 2, 1, 5, 2, 1, 1, 3, 1, 1, 0, 1, 0],
 
   // Chaser (ghost id "1") "Elroy" speed-up: per-level dots-REMAINING
@@ -95,7 +97,7 @@ const CONFIG = {
   HOUSE_NO_DOT_TIME: 4,      // seconds with no dots eaten (levels 1-4)
   HOUSE_NO_DOT_TIME_L5: 3,   // seconds with no dots eaten (level 5+)
 
-  // Scatter/chase cycle is per-level — see modeCycleForLevel() below. After
+  // Scatter/chase cycle is per-level — see cycleForLevel() in main.js. After
   // the last phase ghosts chase forever. The timer resets on death and at
   // level start (a level starts in scatter) and is paused while a ghost is
   // frightened, resuming the prior mode on expiry.
@@ -133,9 +135,9 @@ const CONFIG = {
   FRUIT_VISIBLE: 9, // base seconds; display time is 9 + random(0..1) = 9-10 s
   FRUIT_SCORE_TIME: 1, // seconds the fruit points popup is shown (no simulation pause)
 
-  // Extra life: one-shot — a single extra life on the FIRST crossing of
-  // 10,000 points (intentional; never re-armed after that).
-  EXTRA_LIFE_EVERY: 10000,
+  // Extra life step: the first threshold is 10,000 points. Once per game
+  // currently (never re-armed after that); multiples deferred.
+  EXTRA_LIFE_STEP: 10000,
 
   // Level-256 "end bug": defeating level 256 ends the game. The right half
   // of the maze (cols >= floor(C/2)) renders as a field of garbled glyphs
@@ -148,4 +150,13 @@ const CONFIG = {
 
   // Loop
   STEP: 1 / 60, // fixed simulation timestep (seconds)
+};
+
+// Mutable per-map view dimensions (not tuning constants): applyMapData()
+// overwrites these from the loaded grid and the per-mode TILE_SIZES table.
+// All grid/canvas-size reads use `view`, never CONFIG.
+const view = {
+  GRID_COLS: 21,
+  GRID_ROWS: 23,
+  TILE_SIZE: 32,
 };

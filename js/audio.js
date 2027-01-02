@@ -9,15 +9,22 @@ var AUDIO_SETTINGS_KEY = "ghostline-audio-settings";
 var audioSettings = { musicPct: 20, sfxPct: 100, musicMuted: false, sfxMuted: false };
 
 function audioBusGain(pct, muted, scale) {
-  return muted ? 0 : (pct / 100) * scale;
+  // Clamp pct defensively (callers already clamp, but gain must stay 0..scale).
+  return muted ? 0 : (Math.max(0, Math.min(100, pct)) / 100) * scale;
 }
 function audioApplyGains() {
   if (musicBus) musicBus.gain.value = audioBusGain(audioSettings.musicPct, audioSettings.musicMuted, 0.8);
   if (sfxBus) sfxBus.gain.value = audioBusGain(audioSettings.sfxPct, audioSettings.sfxMuted, 0.9);
 }
+var lastSavedAudioSettings = null; // last serialized value actually written
 function saveAudioSettings() {
+  // Skip the localStorage write when nothing changed (slider drags fire
+  // many input events with the same value).
+  var serialized = JSON.stringify(audioSettings);
+  if (serialized === lastSavedAudioSettings) return;
   try {
-    localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(audioSettings));
+    localStorage.setItem(AUDIO_SETTINGS_KEY, serialized);
+    lastSavedAudioSettings = serialized;
   } catch (e) { /* storage unavailable: settings stay session-only */ }
 }
 function restoreAudioSettings() {
@@ -54,7 +61,10 @@ function audioEnsureCtx() {
     musicDrumCurve = new Float32Array(257);
     for (var ci = 0; ci < 257; ci++) musicDrumCurve[ci] = Math.tanh(2.2 * (ci / 128 - 1));
   }
-  if (audioCtx.state === "suspended") audioCtx.resume();
+  if (audioCtx.state === "suspended") {
+    var resumeP = audioCtx.resume();
+    if (resumeP && resumeP.catch) resumeP.catch(function () { /* resume denied: triggers retry on next trigger */ });
+  }
 }
 var musicNoiseBuf = null;
 var musicDrumCurve = null;
@@ -66,7 +76,8 @@ function audioT(t, type, freq, dur, peak, glideTo, vibRate, vibDepth) {
   var o = audioCtx.createOscillator();
   o.type = type;
   o.frequency.setValueAtTime(freq, t);
-  if (glideTo) o.frequency.exponentialRampToValueAtTime(glideTo, t + dur);
+  // 0 Hz is not a valid exponential ramp target, so glideTo <= 0 means no glide.
+  if (glideTo > 0) o.frequency.exponentialRampToValueAtTime(glideTo, t + dur);
   var g = audioCtx.createGain();
   var attEnd = t + 0.008;
   var holdEnd = t + Math.max(0.008, dur - 0.03);
@@ -87,7 +98,6 @@ function audioT(t, type, freq, dur, peak, glideTo, vibRate, vibDepth) {
 function audioARP(t, freqs, step, type, peak, noteDur) {
   var nd = noteDur || step * 0.9;
   for (var i = 0; i < freqs.length; i++) audioT(t + i * step, type, freqs[i], nd, peak);
-  return freqs.length * step + nd;
 }
 function audioLfoTo(param, type, freq, depth, t) {
   var l = audioCtx.createOscillator(); l.type = type; l.frequency.value = freq;
@@ -161,6 +171,8 @@ function audioStopSiren() {
   } catch (e) {}
 }
 function audioStopAllLoops() {
+  // Invalidate any pending async music start (pause / death / reset paths).
+  musicStartGeneration++;
   audioStopFrightenedLoop();
   // Force siren off regardless of refcount (terminal/reset).
   sirenRefcount = 0;
@@ -172,15 +184,16 @@ function audioSyncLoopsFromState() {
   try {
     if (typeof game !== 'undefined' && game && game.state === 'playing') {
       if (typeof frightenedTimer !== 'undefined' && frightenedTimer > 0) audioStartFrightenedLoop();
-      var anyEyes = false;
+      var eyeCount = 0;
       if (game.entities) {
         for (var i = 0; i < game.entities.length; i++) {
-          if (game.entities[i].type === 'ghost' && game.entities[i].state === 'eyes') { anyEyes = true; break; }
+          if (game.entities[i].type === 'ghost' && game.entities[i].state === 'eyes') eyeCount++;
         }
       }
-      if (anyEyes) {
-        // Restore siren if it was stopped by pause; refcount reset by pause stop.
-        sirenRefcount = 0;
+      if (eyeCount > 0) {
+        // Restore siren if it was stopped by pause; set refcount to
+        // count - 1 so audioStartSiren() brings it to the eye count.
+        sirenRefcount = eyeCount - 1;
         audioStartSiren();
       }
     }
@@ -240,7 +253,7 @@ function audioFanfare() {
   } catch (e) {}
 }
 
-// ---------- Music (adapted from music-demo: parseMidi / prepare / scheduleAll) ----------
+// ---------- Music (adapted from music-demo: parseMidi / prepare / scheduleNote / scheduleAll) ----------
 var musicNotes = [];
 var musicBaseBpm = null;
 var musicTotalSec = 0;
@@ -254,35 +267,56 @@ var musicPlaying = false;
 var musicPaused = false;
 var musicPausePos = 0;
 var musicEndTimer = null;
+var musicSchedTimer = null;
 var musicPlayStartCtx = 0;
 var musicPlayScale = 1;
 var musicPlayFrom = 0;
+var musicStartGeneration = 0;
 
 function parseMidi(u8) {
+  if (!u8 || u8.length < 14 || u8[0] !== 0x4d || u8[1] !== 0x54 || u8[2] !== 0x68 || u8[3] !== 0x64) {
+    throw new Error('Invalid MIDI header');
+  }
   var hlen = (u8[4] << 24) | (u8[5] << 16) | (u8[6] << 8) | u8[7];
+  if (hlen < 6 || 8 + hlen > u8.length) throw new Error('Invalid MIDI header length');
   var ntrks = (u8[10] << 8) | u8[11];
   var division = (u8[12] << 8) | u8[13];
+  if (division === 0) throw new Error('Invalid MIDI division');
   var pos = 8 + hlen;
   var tracks = [];
   for (var t = 0; t < ntrks; t++) {
+    if (pos + 8 > u8.length) break;
     var tlen = (u8[pos + 4] << 24) | (u8[pos + 5] << 16) | (u8[pos + 6] << 8) | u8[pos + 7];
-    var end = pos + 8 + tlen;
+    var end = Math.min(pos + 8 + tlen, u8.length);
     var p = pos + 8, tick = 0, mpqn = 500000, runningStatus = 0;
     var notesT = [], open = {};
-    while (p < end) {
+    while (p < end && p < u8.length) {
       var delta = 0, b;
-      do { b = u8[p++]; delta = (delta << 7) | (b & 0x7f); } while (b & 0x80);
+      do {
+        if (p >= u8.length) break;
+        b = u8[p++]; delta = (delta << 7) | (b & 0x7f);
+      } while (b & 0x80);
+      if (p >= u8.length) break;
       tick += delta;
+      if (p >= end) break;
       var status = u8[p];
-      if (status < 0x80) { status = runningStatus; } else { p++; runningStatus = status; }
+      if (status < 0x80) {
+        if (!runningStatus) { p++; continue; }
+        status = runningStatus;
+      } else { p++; runningStatus = status; }
       var type = status & 0xf0;
       if (status === 0xff) {
+        if (p >= u8.length) break;
         var mtype = u8[p++];
         var len = 0;
-        do { b = u8[p++]; len = (len << 7) | (b & 0x7f); } while (b & 0x80);
-        if (mtype === 0x51 && len === 3) mpqn = (u8[p] << 16) | (u8[p + 1] << 8) | u8[p + 2];
+        do {
+          if (p >= u8.length) break;
+          b = u8[p++]; len = (len << 7) | (b & 0x7f);
+        } while (b & 0x80);
+        if (mtype === 0x51 && len === 3 && p + 2 < u8.length) mpqn = (u8[p] << 16) | (u8[p + 1] << 8) | u8[p + 2];
         p += len;
       } else if (type === 0x90) {
+        if (p + 1 >= u8.length) break;
         var pitch = u8[p++], vel = u8[p++];
         var key = (status & 0x0f) * 128 + pitch;
         if (vel > 0) {
@@ -292,14 +326,23 @@ function parseMidi(u8) {
           delete open[key];
         }
       } else if (type === 0x80) {
-        var p2 = u8[p++]; u8[p++];
+        if (p + 1 >= u8.length) break;
+        var p2 = u8[p++]; p++;
         var key2 = (status & 0x0f) * 128 + p2;
         if (open[key2]) {
           notesT.push({ pitch: open[key2].pitch, startTick: open[key2].startTick, vel: open[key2].vel, endTick: tick });
           delete open[key2];
         }
+      } else if (type === 0xf0) {
+        // Sysex: variable-length payload; skip it instead of misparsing it.
+        var slen = 0;
+        do {
+          if (p >= u8.length) break;
+          b = u8[p++]; slen = (slen << 7) | (b & 0x7f);
+        } while (b & 0x80);
+        p += slen;
       } else {
-        p += { 0xa0: 2, 0xb0: 2, 0xc0: 1, 0xd0: 1, 0xe0: 2 }[type] || 0;
+        p += { 0xa0: 2, 0xb0: 2, 0xc0: 1, 0xd0: 1, 0xe0: 2, 0xf1: 1, 0xf2: 2, 0xf3: 1 }[type] || 0;
       }
     }
     for (var k in open) {
@@ -347,6 +390,7 @@ function musicPrepare(abcText) {
       musicNotes.push({ pitch: n.pitch, startSec: startSec, durSec: durSec, vel: n.vel / 127, drum: isDrum, inst: isInst });
     }
   }
+  musicNotes.sort(function (a, b) { return a.startSec - b.startSec; });
   musicSongEnd = maxEnd;
   musicTotalSec = maxEnd + 0.5;
   // Beat from the exact conductor tempo (globalMpqn), not the rounded BPM:
@@ -393,14 +437,93 @@ function musicVrc6Drive() {
   return musicVrc6DriveObj;
 }
 
+function musicScheduleNote(n, start, scale) {
+  if (n.drum) {
+    var osc = audioCtx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(170, start);
+    osc.frequency.exponentialRampToValueAtTime(32, start + 0.1);
+    var shaper = audioCtx.createWaveShaper();
+    shaper.curve = musicDrumCurve;
+    shaper.oversample = '2x';
+    var g = audioCtx.createGain();
+    var peak = n.vel * 0.85;
+    var decay = Math.min(1.0, Math.max(0.5, n.durSec * scale));
+    g.gain.setValueAtTime(peak, start);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + decay);
+    osc.connect(shaper); shaper.connect(g); g.connect(musicBus);
+    osc.start(start);
+    osc.stop(start + decay + 0.05);
+    musicLiveNodes.push({ node: osc, end: start + decay + 0.05 });
+    var click = audioCtx.createBufferSource();
+    click.buffer = musicNoiseBuf;
+    var lp = audioCtx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1800;
+    var gc = audioCtx.createGain();
+    gc.gain.setValueAtTime(n.vel * 0.45, start);
+    gc.gain.exponentialRampToValueAtTime(0.0001, start + 0.02);
+    click.connect(lp); lp.connect(gc); gc.connect(musicBus);
+    click.start(start);
+    click.stop(start + 0.04);
+    musicLiveNodes.push({ node: click, end: start + 0.04 });
+  } else if (n.inst) {
+    var osc2 = audioCtx.createOscillator();
+    osc2.setPeriodicWave(musicVrc6Wave());
+    osc2.frequency.value = musicMidiToFreq(n.pitch) / 8;
+    var sh = audioCtx.createWaveShaper();
+    sh.curve = musicVrc6Drive();
+    sh.oversample = '2x';
+    var g3 = audioCtx.createGain();
+    var peak3 = n.vel * 0.32;
+    var gate3 = Math.max(0.06, n.durSec * scale);
+    g3.gain.setValueAtTime(0, start);
+    g3.gain.linearRampToValueAtTime(peak3, start + 0.012);
+    g3.gain.setValueAtTime(peak3, start + gate3 * 0.95);
+    g3.gain.exponentialRampToValueAtTime(0.0001, start + gate3 + 0.8);
+    osc2.connect(sh); sh.connect(g3); g3.connect(musicBus);
+    osc2.start(start);
+    osc2.stop(start + gate3 + 0.9);
+    musicLiveNodes.push({ node: osc2, end: start + gate3 + 0.9 });
+  } else {
+    var gate2 = Math.max(0.035, n.durSec * scale * 0.85);
+    var osc3 = audioCtx.createOscillator();
+    osc3.type = 'square';
+    osc3.frequency.value = musicMidiToFreq(n.pitch);
+    var lp2 = audioCtx.createBiquadFilter();
+    lp2.type = 'lowpass';
+    lp2.frequency.value = 3500;
+    lp2.Q.value = 0.7;
+    var g2 = audioCtx.createGain();
+    var peak2 = n.vel * 0.26;
+    g2.gain.setValueAtTime(0, start);
+    g2.gain.linearRampToValueAtTime(peak2, start + 0.006);
+    g2.gain.linearRampToValueAtTime(peak2 * 0.75, start + 0.05);
+    g2.gain.setValueAtTime(peak2 * 0.75, start + gate2);
+    g2.gain.linearRampToValueAtTime(0.0001, start + gate2 + 0.025);
+    osc3.connect(lp2);
+    lp2.connect(g2);
+    g2.connect(musicBus);
+    osc3.start(start);
+    osc3.stop(start + gate2 + 0.05);
+    musicLiveNodes.push({ node: osc3, end: start + gate2 + 0.05 });
+  }
+}
+
 function musicScheduleAll(loopRestart, fromSec) {
   clearTimeout(musicEndTimer);
+  clearInterval(musicSchedTimer);
+  musicSchedTimer = null;
   if (!loopRestart) {
     for (var i = 0; i < musicLiveNodes.length; i++) {
-      try { musicLiveNodes[i].stop(); } catch (e) {}
+      try { musicLiveNodes[i].node.stop(); } catch (e) {}
     }
+    musicLiveNodes = [];
+  } else if (audioCtx) {
+    // Keep ringing tails (they ring into the new downbeat); drop finished
+    // nodes. Entries are {node, end} so pause/stop can stop live tails.
+    musicLiveNodes = musicLiveNodes.filter(function (e) { return e.end > audioCtx.currentTime; });
   }
-  musicLiveNodes = [];
   musicPlaying = false;
   musicPaused = false;
   audioEnsureCtx();
@@ -418,77 +541,26 @@ function musicScheduleAll(loopRestart, fromSec) {
   musicPlayStartCtx = t0;
   musicPlayScale = scale;
   musicPlayFrom = from;
-  for (var i = 0; i < musicNotes.length; i++) {
-    var n = musicNotes[i];
-    if (n.startSec < from - 0.005) continue;
-    var start = t0 + (n.startSec - from) * scale;
-    if (n.drum) {
-      var osc = audioCtx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(170, start);
-      osc.frequency.exponentialRampToValueAtTime(32, start + 0.1);
-      var shaper = audioCtx.createWaveShaper();
-      shaper.curve = musicDrumCurve;
-      shaper.oversample = '2x';
-      var g = audioCtx.createGain();
-      var peak = n.vel * 0.85;
-      var decay = Math.min(1.0, Math.max(0.5, n.durSec * scale));
-      g.gain.setValueAtTime(peak, start);
-      g.gain.exponentialRampToValueAtTime(0.0001, start + decay);
-      osc.connect(shaper); shaper.connect(g); g.connect(musicBus);
-      osc.start(start);
-      osc.stop(start + decay + 0.05);
-      musicLiveNodes.push(osc);
-      var click = audioCtx.createBufferSource();
-      click.buffer = musicNoiseBuf;
-      var lp = audioCtx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 1800;
-      var gc = audioCtx.createGain();
-      gc.gain.setValueAtTime(n.vel * 0.45, start);
-      gc.gain.exponentialRampToValueAtTime(0.0001, start + 0.02);
-      click.connect(lp); lp.connect(gc); gc.connect(musicBus);
-      click.start(start);
-      click.stop(start + 0.04);
-      musicLiveNodes.push(click);
-    } else if (n.inst) {
-      var osc2 = audioCtx.createOscillator();
-      osc2.setPeriodicWave(musicVrc6Wave());
-      osc2.frequency.value = musicMidiToFreq(n.pitch) / 8;
-      var sh = audioCtx.createWaveShaper();
-      sh.curve = musicVrc6Drive();
-      sh.oversample = '2x';
-      var g3 = audioCtx.createGain();
-      var peak3 = n.vel * 0.32;
-      var gate3 = Math.max(0.06, n.durSec * scale);
-      g3.gain.setValueAtTime(0, start);
-      g3.gain.linearRampToValueAtTime(peak3, start + 0.012);
-      g3.gain.setValueAtTime(peak3, start + gate3 * 0.95);
-      g3.gain.exponentialRampToValueAtTime(0.0001, start + gate3 + 0.8);
-      osc2.connect(sh); sh.connect(g3); g3.connect(musicBus);
-      osc2.start(start);
-      osc2.stop(start + gate3 + 0.9);
-      musicLiveNodes.push(osc2);
-    } else {
-      var gate2 = Math.max(0.035, n.durSec * scale * 0.85);
-      var osc3 = audioCtx.createOscillator();
-      osc3.type = 'square';
-      osc3.frequency.value = musicMidiToFreq(n.pitch);
-      var g2 = audioCtx.createGain();
-      var peak2 = n.vel * 0.26;
-      g2.gain.setValueAtTime(0, start);
-      g2.gain.linearRampToValueAtTime(peak2, start + 0.006);
-      g2.gain.linearRampToValueAtTime(peak2 * 0.75, start + 0.05);
-      g2.gain.setValueAtTime(peak2 * 0.75, start + gate2);
-      g2.gain.linearRampToValueAtTime(0.0001, start + gate2 + 0.025);
-      osc3.connect(g2);
-      g2.connect(musicBus);
-      osc3.start(start);
-      osc3.stop(start + gate2 + 0.05);
-      musicLiveNodes.push(osc3);
-    }
-  }
   musicPlaying = true;
+  // Chunked lookahead scheduling: schedule only notes within 0.5 s ahead,
+  // each exactly once, on a 25 ms tick. (Upfront scheduling of the whole
+  // song starved later tracks on phones.)
+  var schedIdx = 0;
+  while (schedIdx < musicNotes.length && musicNotes[schedIdx].startSec < from - 0.005) schedIdx++;
+  function schedTick() {
+    if (!musicPlaying) { clearInterval(musicSchedTimer); musicSchedTimer = null; return; }
+    var horizon = audioCtx.currentTime + 0.5;
+    while (schedIdx < musicNotes.length) {
+      var n = musicNotes[schedIdx];
+      var start = t0 + (n.startSec - from) * scale;
+      if (start > horizon) break;
+      musicScheduleNote(n, start, scale);
+      schedIdx++;
+    }
+    if (schedIdx >= musicNotes.length) { clearInterval(musicSchedTimer); musicSchedTimer = null; }
+  }
+  schedTick();
+  if (schedIdx < musicNotes.length) musicSchedTimer = setInterval(schedTick, 25);
   // Beat-grid loop restart (lead time so scheduling finishes before grid point).
   var restartAt = musicLoopAnchor + musicLoopLenSec * scale;
   var lead = Math.max(0, (restartAt - audioCtx.currentTime - 0.2) * 1000);
@@ -500,21 +572,31 @@ function musicScheduleAll(loopRestart, fromSec) {
 
 function audioStartMusic() {
   try {
+    audioEnsureCtx(); // prime/resume synchronously in the gesture handler, before the async fetch
     if (musicPlaying) return;
+    musicStartGeneration++;
+    var generation = musicStartGeneration;
     musicEnsurePrepared().then(function () {
+      // Drop stale starts: pause / death / reset / game over bumped the
+      // generation or left the playing state during the fetch.
+      if (generation !== musicStartGeneration || typeof game === 'undefined' || !game || game.state !== 'playing' || musicPlaying) { audioSyncDebug(); return; }
       if (audioSettings.musicMuted) { audioSyncDebug(); return; }
       musicScheduleAll(false, 0);
     }).catch(function () { /* music unavailable: game unaffected */ });
   } catch (e) {}
 }
 function audioPauseMusic() {
+  // Invalidate any pending async music start even when nothing is playing yet.
+  musicStartGeneration++;
   try {
     if (!musicPlaying) return;
     var elapsed = (audioCtx.currentTime - musicPlayStartCtx) / musicPlayScale;
     musicPausePos = Math.max(0, Math.min(musicTotalSec - 0.05, musicPlayFrom + Math.max(0, elapsed)));
     clearTimeout(musicEndTimer);
+    clearInterval(musicSchedTimer);
+    musicSchedTimer = null;
     for (var i = 0; i < musicLiveNodes.length; i++) {
-      try { musicLiveNodes[i].stop(); } catch (e) {}
+      try { musicLiveNodes[i].node.stop(); } catch (e) {}
     }
     musicLiveNodes = [];
     musicPlaying = false;
@@ -524,16 +606,22 @@ function audioPauseMusic() {
 }
 function audioResumeMusic() {
   try {
-    if (musicPlaying || !musicPaused || !musicPrepared) return;
+    if (musicPlaying) return;
+    if (!musicPrepared) { audioStartMusic(); return; } // fetch still pending: issue a fresh generation-checked start
     if (audioSettings.musicMuted) { audioSyncDebug(); return; }
-    musicScheduleAll(false, musicPausePos);
+    // musicPaused false means music never started (e.g. muted at start):
+    // start fresh instead of dropping the resume.
+    musicScheduleAll(false, musicPaused ? musicPausePos : 0);
   } catch (e) {}
 }
 function audioStopMusic() {
+  musicStartGeneration++;
   try {
     clearTimeout(musicEndTimer);
+    clearInterval(musicSchedTimer);
+    musicSchedTimer = null;
     for (var i = 0; i < musicLiveNodes.length; i++) {
-      try { musicLiveNodes[i].stop(); } catch (e) {}
+      try { musicLiveNodes[i].node.stop(); } catch (e) {}
     }
     musicLiveNodes = [];
     musicPlaying = false;

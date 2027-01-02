@@ -2,10 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0a0a12">
   <meta name="description" content="GHOSTLINE — an HTML/JS attempt to accurately recreate Pac-Man gameplay.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>GHOSTLINE</title>
+  <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png">
@@ -14,6 +17,8 @@
 </head>
 <body>
   <main class="game-shell">
+    <!-- Title: horizontal above the header (top mode); letters stacked downward, left of the header (side mode). Sized by fitCanvas(). -->
+    <h1 class="game-title" id="game-title"><span class="title-letter">G</span><span class="title-letter">H</span><span class="title-letter">O</span><span class="title-letter">S</span><span class="title-letter">T</span><span class="title-letter">L</span><span class="title-letter">I</span><span class="title-letter">N</span><span class="title-letter">E</span></h1>
     <!-- Header row: square controls button left, HUD, square info button right. Width set by fitCanvas() to canvas width. -->
     <div class="header-row" id="header-row">
       <button id="controls-btn" class="controls-btn" type="button" aria-expanded="false" aria-label="Controls panel" title="Controls">
@@ -60,7 +65,7 @@
 
     <!-- Canvas wrapper: sized by fitCanvas(), contains canvas + overlays + info panel. -->
     <div class="game-area" id="game-area">
-      <canvas id="game" width="672" height="736"></canvas>
+      <canvas id="game" width="672" height="736" tabindex="0"></canvas>
 
       <div id="joystick-base" aria-hidden="true"></div>
       <div id="joystick-stick" aria-hidden="true"></div>
@@ -68,7 +73,7 @@
 
       <div id="start-overlay" class="overlay">
         <h2 class="overlay-title">GHOSTLINE</h2>
-        <p class="overlay-subtitle">A HTML/JS attempt to accurately recreate Pac-man gameplay</p>
+        <p class="overlay-subtitle">A Mobile-ready HTML/JS attempt to accurately recreate Pac-man gameplay</p>
         <button id="start-btn" class="overlay-btn">Start<br><span class="btn-hint">press space<br>or any direction</span></button>
       </div>
 
@@ -95,7 +100,7 @@
           <span class="panel-key-hint">(Press ?)</span>
           <button id="panel-close" class="info-panel-close" type="button" aria-label="Close info panel">×</button>
         </header>
-        <div class="info-panel-body" id="info-panel-body">
+        <div class="info-panel-body" id="info-panel-body" tabindex="0">
 
           <details class="info-section" open>
             <summary>Ghosts</summary>
@@ -126,7 +131,7 @@
             <summary>Player/Ghost Speed</summary>
             <div class="info-content">
               <p>Player base speed (tiles/s, medium & 80s): L1 <span id="ps-band-0"></span> · L2–4 <span id="ps-band-1"></span> · L5–20 <span id="ps-band-2"></span> · L21+ <span id="ps-band-3"></span>. Difficulty scaling: easy ×0.85, medium & 80s ×1.0, hard ×1.10.</p>
-              <p>Eating never changes speed — it causes a brief <strong>pause</strong>: 1 frame for a regular dot, 3 frames for a power pellet. While ghosts are frightened, the player speeds up: L1 +12.5% above normal, L2–4 +5.6% above normal, L5+ unchanged (see the frightened player-speed row below).</p>
+              <p>Eating never changes speed — it causes a brief <strong>pause</strong>: 1 frame for a regular dot, 3 frames for a power pellet. While ghosts are frightened, the player speeds up: L1 +12.5% above normal, L2–4 +5.6% above normal, L5+ unchanged (see the frightened player-speed row above).</p>
               <p>Ghost speeds (tiles/s, medium & 80s):</p>
               <table class="info-table">
                 <thead>
@@ -134,7 +139,7 @@
                 </thead>
                 <tbody id="ghost-speed-body"></tbody>
               </table>
-              <p>Player: a perpendicular turn is a 3–4 frame diagonal maneuver at <strong>double speed</strong> (1 px old + 1 px new per frame) — no slowdown, and reversal is instant from the current position. Ghost: turns only at tile centers — no corner-cutting; reverses only at tile centers on frightened activation or scatter/chase change.</p>
+              <p>Player: a perpendicular turn is a 3–4 frame maneuver, <strong>double speed</strong> (1 px old + 1 px new per frame) only during the first <strong>min(turnDist, post)</strong> frames, then single-direction for the remainder — no slowdown, and reversal is instant from the current position. Ghost: turns only at tile centers — no corner-cutting; reverses only at tile centers on frightened activation or scatter/chase change, except duration-0 levels (L17/L19+) where a power pellet flips direction immediately.</p>
               <div class="corner-row" id="corner-row"></div>
             </div>
           </details>
@@ -142,7 +147,7 @@
           <details class="info-section" open>
             <summary>Scatter / chase</summary>
             <div class="info-content">
-              <p><strong>Scatter:</strong> the ghosts ignore the player — each heads to its assigned corner of the map and circles it once reached. <strong>Chase:</strong> each ghost hunts using its normal personality.</p>
+              <p><strong>Scatter:</strong> the ghosts ignore the player — each heads to its assigned corner of the map and circles it once reached, <strong>except Angler while its Elroy speed-up is active, which targets the player even in scatter</strong>. <strong>Chase:</strong> each ghost hunts using its normal personality.</p>
               <p>A level starts in scatter. The phases run S1→C1→S2→C2→S3→C3→S4, then chase forever. The phase timer pauses while a ghost is frightened.</p>
               <table class="info-table">
                 <thead>
@@ -166,7 +171,7 @@
               </table>
               <p>At level start each waiting ghost has its own limit: the most-preferred ghost in the house (Coral, then Lumen, then Clove) counts dots toward its limit, and the next ghost's count starts from 0 once it exits. A limit of 0 means the ghost exits straight away — so from L3+ all three leave immediately. If no dots are eaten for 4 s (3 s on L5+), the most-preferred ghost in the house is forced out.</p>
               <p>After a death, the personal limits are replaced by a single shared dot counter: 7 dots releases Coral, 17 Lumen, 32 Clove — whichever of the three is still in the house.</p>
-              <p>An eaten ghost returns as eyes at a constant 15 tiles/s, respawns at its house slot, and exits immediately — not via the dot counter.</p>
+              <p>An eaten ghost returns as eyes at a constant 15 tiles/s, respawns at its house slot — Angler at Coral's slot — and exits immediately — not via the dot counter.</p>
             </div>
           </details>
 
@@ -179,14 +184,14 @@
                 </thead>
                 <tbody id="frightened-body"></tbody>
               </table>
-              <p>L19+ = 0 — instant 180° reversal, no frightened state.</p>
+              <p>L17 and L19+ = 0 — instant 180° reversal, no frightened state.</p>
             </div>
           </details>
 
           <details class="info-section" open>
             <summary>Elroy speedup</summary>
             <div class="info-content">
-              <p>Angler only. The red ghost speeds up when the number of regular dots remaining falls to a threshold: the <strong>1st speedup</strong> brings it to the level's player speed, the <strong>2nd speedup</strong> brings it above the player's speed (7.97 tiles/s L1 / 8.81 L2–4 / 9.84 L5+). Suspended after Angler's death until Clove leaves the house.</p>
+              <p>Angler only. The red ghost speeds up when the number of regular dots remaining falls to a threshold: the <strong>1st speedup</strong> brings it to the level's player speed, the <strong>2nd speedup</strong> brings it above the player's speed (7.97 tiles/s L1 / 8.81 L2–4 / 9.84 L5+). Suspended after any player death until Clove leaves the house.</p>
               <table class="info-table">
                 <thead>
                   <tr><th>Levels</th><th>1st speedup (dots left)</th><th>2nd speedup (dots left)</th></tr>
@@ -222,10 +227,10 @@
       <aside class="controls-panel" id="controls-panel" aria-hidden="true">
         <header class="controls-panel-header">
           <span class="controls-panel-title">Controls</span>
-          <span class="panel-key-hint">(Press M)</span>
+          <span class="panel-key-hint">(Press Esc)</span>
           <button id="controls-close" class="controls-panel-close" type="button" aria-label="Close controls panel">×</button>
         </header>
-        <div class="controls-panel-body" id="controls-panel-body">
+        <div class="controls-panel-body" id="controls-panel-body" tabindex="0">
 
           <div class="controls">
             <label class="control">
@@ -253,6 +258,7 @@
 
           <div class="target-display-control">
             <span class="stat-label">Target-display info</span>
+            <span class="panel-key-hint">(Press T to toggle all)</span>
             <div class="target-display-switches">
               <span class="target-display-item"><span>All</span><label class="switch"><input id="target-display-all" type="checkbox"><span class="slider"></span></label></span>
               <span class="target-display-item"><span>Angler</span><label class="switch"><input id="target-display-1" type="checkbox"><span class="slider"></span></label></span>
@@ -264,6 +270,7 @@
 
           <div class="zones-control">
             <span class="stat-label">Display Red/Pink Zones</span>
+            <span class="panel-key-hint">(Press Y)</span>
             <span class="panel-key-hint">(See Info Panel)</span>
             <label class="switch"><input id="display-zones" type="checkbox"><span class="slider"></span></label>
           </div>
@@ -271,6 +278,7 @@
           <div class="volume-control">
             <div class="volume-row">
               <span class="stat-label">Music</span>
+              <span class="panel-key-hint">(Press M)</span>
               <input type="range" id="music-volume" min="0" max="100" value="20">
               <span id="music-volume-pct" class="volume-pct">20%</span>
               <button id="music-toggle" class="volume-btn" aria-pressed="false" title="Unmuted — click to mute">
@@ -283,6 +291,7 @@
             </div>
             <div class="volume-row">
               <span class="stat-label">SFX</span>
+              <span class="panel-key-hint">(Press N)</span>
               <input type="range" id="sfx-volume" min="0" max="100" value="100">
               <span id="sfx-volume-pct" class="volume-pct">100%</span>
               <button id="sfx-toggle" class="volume-btn" aria-pressed="false" title="Unmuted — click to mute">
@@ -315,7 +324,7 @@
   <script src="music/demo/abcjs-basic-min.js"></script>
   <script src="js/audio.js?v=2"></script>
   <script src="js/input-ui.js?v=2"></script>
-  <script src="js/main.js?v=2"></script>
+  <script src="js/main.js?v=3"></script>
   <script src="js/info-panel.js?v=2"></script>
 </body>
 </html>

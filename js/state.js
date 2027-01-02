@@ -24,10 +24,10 @@ let ghostChain = 0;         // ghosts eaten during the current frightened period
 let levelClearTimer = 0;    // seconds left on the level-clear pause
 let modeIndex = 0;          // index into modeCycle; === length -> chase forever
 let modeTimer = 0;          // seconds left in the current mode phase
-let modeCycle = [];         // the current level's scatter/chase cycle (see modeCycleForLevel)
+let modeCycle = [];         // the current level's scatter/chase cycle (see cycleForLevel)
 let fruit = null;           // active fruit { type, points, row, col, timer } (null when none)
 let fruitSpawnIndex = 0;    // next spawn tile index into fruitSpawns (cycled per spawn)
-let nextLifeAt = 10000;     // next 10,000-point boundary that awards an extra life
+let nextLifeAt = CONFIG.EXTRA_LIFE_STEP; // next 10,000-point boundary that awards an extra life
 let garbleField = null;     // 2D array of { char, color } for the right half (null when inactive)
 
 // Render-only animation state (no simulation effect):
@@ -50,11 +50,11 @@ let targetDisplayAll = false;    // render-only: bulk-set switch for all per-gho
 let targetDisplayPerGhost = { "1": false, "2": false, "3": false, "4": false }; // render-only per-ghost target-display toggles (persisted in localStorage)
 let displayRedPinkZones = false; // render-only: red/pink zone tints (persisted in localStorage)
 let ghostEatPause = 0;      // seconds of simulation pause while a ghost is eaten
-let ghostEatAnim = null;    // render-only: { x, y, t0, value, ghost } score popup at the eat spot
-let fruitScore = null;      // render-only: { x, y, t0, value } fruit points popup (no pause)
+let ghostEatAnim = null;    // render-only: { x, y, age, value, ghost } score popup at the eat spot
+let fruitScore = null;      // render-only: { x, y, age, value } fruit points popup (no pause)
 let readyTimer = 0;         // seconds left showing the READY! text (level start / after death)
-let fruitBurst = null;      // fruit-pickup particle burst { t0, ps }
-let levelClearFlash = null; // level-clear full-canvas flash { t0 }
+let fruitBurst = null;      // fruit-pickup particle burst { age, ps }
+let levelClearFlash = null; // level-clear full-canvas flash { age }
 
 const canvasEl = document.getElementById("game");
 canvas = canvasEl;

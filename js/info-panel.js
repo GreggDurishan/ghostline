@@ -2,15 +2,16 @@
 //
 // The art below is static markup that mirrors the in-game canvas drawing:
 // the ghost pictures mirror drawGhost (js/render.js) and the fruit
-// pictures mirror drawFruit (js/render.js:1191). The fruit rows' points and
-// level ranges are copied from CONFIG.FRUIT_TABLE (js/config.js:120) — a
+// pictures mirror drawFruit (js/render.js). The fruit rows' points and
+// level ranges are copied from CONFIG.FRUIT_TABLE (js/config.js) — a
 // tiny accepted duplication, the same as the ghost rows already do.
 (function () {
   const $ = (id) => document.getElementById(id);
   const fmt = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
 
   // Static ghost pictures (mirror drawGhost)
-  $("ghost-list").innerHTML = `
+  const ghostList = $("ghost-list");
+  if (ghostList) ghostList.innerHTML = `
     <div class="info-row">
       <svg class="ghost-pic" width="48" height="59.52" viewBox="0 0 100 124" role="img" aria-label="Angler" style="flex:none">
         <path fill="#ff0000" d="M0 110 L0 30 L12 22 L10 10 L24 18 L38 10 Q50 0 62 10 L76 18 L90 10 L88 22 L100 30 L100 110 Q87.5 96.8 75 110 Q62.5 123.2 50 110 Q37.5 96.8 25 110 Q12.5 123.2 0 110 Z"/>
@@ -64,7 +65,7 @@
       </svg>
       <div>
         <strong class="ghost-name" style="color:#00ffff">Lumen</strong>
-        <p>Flanker: target = 2×(tile 2 ahead of the player) − Angler's tile; falls back to the player's tile if Angler is in the house.</p>
+        <p>Flanker: target = 2×(tile 2 ahead of the player) − Angler's tile; falls back to the player's tile if Angler is in the house or absent. Up-facing bug: the tile 2 ahead is 2 up <strong>and</strong> 2 left.</p>
       </div>
     </div>
     <div class="info-row">
@@ -87,14 +88,15 @@
   `;
 
   // Static movement corner diagrams
-  $("corner-row").innerHTML = `
-    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Player movement: cuts the corner with a 3-4-frame double-speed diagonal; reversal is instant from the current position">
+  const cornerRow = $("corner-row");
+  if (cornerRow) cornerRow.innerHTML = `
+    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Player movement: 3-4-frame turn, double-speed diagonal only during the first min(turnDist, post) frames, then single-direction remainder; reversal is instant from the current position">
       <rect x="4" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="32" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <polyline points="4,18 40,18 46,24 46,60" fill="none" stroke="#00e5ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
-    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Ghost movement: turns only at tile centers; reverses only at tile centers on frightened activation or scatter/chase change">
+    <svg class="corner-svg" viewBox="0 0 64 64" role="img" aria-label="Ghost movement: turns only at tile centers; reverses only at tile centers on frightened activation or scatter/chase change, except duration-0 levels (L17/L19+) where a power pellet flips direction immediately">
       <rect x="4" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="4" width="28" height="28" fill="none" stroke="#2a2a45"/>
       <rect x="32" y="32" width="28" height="28" fill="none" stroke="#2a2a45"/>
@@ -103,11 +105,12 @@
     </svg>
   `;
 
-  // Static fruit pictures (mirror drawFruit, js/render.js:384)
+  // Static fruit pictures (mirror drawFruit, js/render.js)
   // Each: 32x32, transparent, no border, viewBox 0 0 100 100 with the fruit
   // centered at (50,50) at size s = 78 (the canvas uses s = T * 0.78). The
   // blurred <use> copy approximates the canvas shadowBlur glow.
-  $("fruit-list").innerHTML = `
+  const fruitList = $("fruit-list");
+  if (fruitList) fruitList.innerHTML = `
     <div class="info-row">
       <svg width="32" height="32" viewBox="0 0 100 100" role="img" aria-label="Jellyfish" style="flex:none">
         <defs>
@@ -318,7 +321,7 @@
   }
 
   const gsBody = $("ghost-speed-body");
-  [["Normal", CONFIG.SPEEDS.ghostNormal],
+  if (gsBody) [["Normal", CONFIG.SPEEDS.ghostNormal],
    ["Frightened", CONFIG.SPEEDS.ghostFrightened],
    ["Tunnel", CONFIG.SPEEDS.ghostTunnel],
    ["Eyes", CONFIG.SPEEDS.eyes]].forEach(([label, vals]) => {
@@ -338,10 +341,10 @@
   set("sc-power", CONFIG.SCORE_POWER_PELLET);
   set("sc-chain", CONFIG.SCORE_GHOST_CHAIN.join(" / "));
   set("sc-clear", CONFIG.SCORE_LEVEL_CLEAR);
-  set("sc-life", CONFIG.EXTRA_LIFE_EVERY.toLocaleString());
+  set("sc-life", CONFIG.EXTRA_LIFE_STEP.toLocaleString());
 
   const fdBody = $("frightened-body");
-  CONFIG.FRIGHTENED_DURATIONS.forEach((d, i) => {
+  if (fdBody) CONFIG.FRIGHTENED_DURATIONS.forEach((d, i) => {
     const tr = document.createElement("tr");
     const tdL = document.createElement("td");
     tdL.textContent = "L" + (i + 1);
@@ -352,7 +355,7 @@
   });
 
   const elBody = $("elroy-body");
-  CONFIG.CHASER_ELROY.forEach((b) => {
+  if (elBody) CONFIG.CHASER_ELROY.forEach((b) => {
     const tr = document.createElement("tr");
     const tdL = document.createElement("td");
     tdL.textContent = b.min === b.max ? "L" + b.min
@@ -368,6 +371,7 @@
   // Ghost house: rows built live from CONFIG.HOUSE_DOT_LIMITS /
   // CONFIG.HOUSE_GLOBAL_DOT_LIMITS (Angler starts outside the house).
   const ghBody = $("ghost-house-body");
+  if (ghBody) {
   const houseBand = (lv) => CONFIG.HOUSE_DOT_LIMITS.find(
     (b) => lv >= b.min && lv <= b.max);
   [["Angler", null], ["Coral", "coral"], ["Lumen", "lumen"], ["Clove", "clove"]]
@@ -387,19 +391,28 @@
       tr.appendChild(tdD);
       ghBody.appendChild(tr);
     });
+  }
 
-  // Scatter/chase schedule, computed live via modeCycleForLevel
-  const scBody = $("schedule-body");
-  [1, 2, 5].forEach((lv) => {
-    const tr = document.createElement("tr");
-    const tdL = document.createElement("td");
-    tdL.textContent = "L" + lv;
-    tr.appendChild(tdL);
-    modeCycleForLevel(lv).forEach((ph, i) => {
-      const td = document.createElement("td");
-      td.textContent = ph.dur === 1 / 60 ? "1/60" : fmt(ph.dur);
-      tr.appendChild(td);
+  // Scatter/chase schedule, computed live via cycleForLevel (per-level only;
+  // all map modes share the same durations). Rebuilt on map-mode change
+  // via window.rebuildSchedule (called from onMapModeChange).
+  function rebuildSchedule() {
+    const scBody = $("schedule-body");
+    if (!scBody) return;
+    scBody.innerHTML = "";
+    [1, 2, 5].forEach((lv) => {
+      const tr = document.createElement("tr");
+      const tdL = document.createElement("td");
+      tdL.textContent = "L" + lv;
+      tr.appendChild(tdL);
+      cycleForLevel(lv).forEach((ph) => {
+        const td = document.createElement("td");
+        td.textContent = ph.dur === 1 / 60 ? "1/60" : fmt(ph.dur);
+        tr.appendChild(td);
+      });
+      scBody.appendChild(tr);
     });
-    scBody.appendChild(tr);
-  });
+  }
+  rebuildSchedule();
+  window.rebuildSchedule = rebuildSchedule;
 })();

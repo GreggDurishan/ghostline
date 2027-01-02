@@ -32,10 +32,11 @@ function getPlayerSpeed() {
  * mirrored per entry side (dossier §9):
  *   - entering from the LEFT or TOP:  3 px pre-turn, 4 px post-turn
  *   - entering from the RIGHT or BOTTOM: 4 px pre-turn, 3 px post-turn
- * During the turn the player moves 1 px in the old direction for every
- * 1 px in the new direction (45°, double speed) until it reaches the
- * centerline of the new path; each pixel of offset costs one frame, so
- * the whole maneuver takes max(pre, post) frames.
+ * During the first min(turnDist, post) frames the player moves 1 px in
+ * the old direction for every 1 px in the new direction (45°, double
+ * speed), then 1 px only in whichever direction still has distance to
+ * cover; the whole maneuver takes max(turnDist, post) frames, where
+ * turnDist is the actual starting distance to the turn center.
  */
 
 // Pre-turn pixel offset for a given old (entry) direction: 3 when entering
@@ -60,7 +61,6 @@ function startCornerTurn(p, steer, nextRow, nextCol) {
   p.turnOldDir = { dr: p.dir.dr, dc: p.dir.dc };
   p.turnNewDir = { dr: steer.dr, dc: steer.dc };
   p.turnFrame = 0;
-  p.turnPre = cornerPre(p.dir);
   p.turnPost = cornerPost(p.dir);
   p.turnCenterRow = nextRow;
   p.turnCenterCol = nextCol;
@@ -77,11 +77,23 @@ function startCornerTurn(p, steer, nextRow, nextCol) {
   const Cy = (nextRow + 0.5) * 8;
   const X = truePosX(p);
   const Y = truePosY(p);
-  p.turnDist = (p.dir.dc !== 0)
+  // Rounded up to a whole pixel so the turn runs on integer px steps
+  // (duration = max(turnDist, post) frames); ceil(d) <= turnPre, since
+  // d <= turnPre and turnPre is an integer.
+  p.turnDist = Math.ceil((p.dir.dc !== 0)
     ? (Cx - X) * p.dir.dc
-    : (Cy - Y) * p.dir.dr;
-  // The buffered/held press is consumed by this turn.
+    : (Cy - Y) * p.dir.dr);
+  // inputBuffer is consumed by this turn. swipeBuffer is consumed
+  // when this turn uses its direction; otherwise this center still
+  // counts against its 5-center span, so decrement it (the tile-
+  // arrival decrement is skipped while turning).
   inputBuffer = null;
+  if (swipeBuffer && swipeBuffer.dr === steer.dr && swipeBuffer.dc === steer.dc) {
+    swipeBuffer = null;
+  } else if (swipeBuffer) {
+    swipeBuffer.tilesLeft -= 1;
+    if (swipeBuffer.tilesLeft <= 0) swipeBuffer = null;
+  }
 }
 
 // Advance the cornering turn by one simulation frame and update the player's
@@ -125,28 +137,61 @@ function advanceCornerTurn(p) {
     // past the turn center.
     p.turning = false;
     p.dir = { dr: p.turnNewDir.dr, dc: p.turnNewDir.dc };
-    const px2 = Cx + post * Nx;
-    const py2 = Cy + post * Ny;
-    p.x = Math.floor(px2);
-    p.y = Math.floor(py2);
-    p.accX = px2 - p.x;
-    p.accY = py2 - p.y;
+    // Cx/Cy are integer native px and post is an integer, so px2/py2 are
+    // always whole pixels: assign directly, accumulator stays 0.
+    p.x = Cx + post * Nx;
+    p.y = Cy + post * Ny;
+    p.accX = 0;
+    p.accY = 0;
     p.turnOldDir = null;
     p.turnNewDir = null;
   }
 }
 
-// Ordered steering candidates for a frame: keyboard inputBuffer first
-// (preserved semantics), then joystick candidates in priority order, then
-// the held/desired direction (heldDirs fallback when no joystick active).
-// Deduped. Sliding suppresses joystick/held intent.
+// Ordered steering candidates for a frame: the newer of keyboard
+// inputBuffer and swipeBuffer first (by `at`), then the other, then
+// joystick candidates, then every held keyboard direction (most
+// recently pressed first). Deduped. Sliding suppresses joystick/held
+// intent (both buffers remain candidates).
+//
+// While moving, a held perpendicular direction (a turn off the current
+// direction) outranks the straight continuation, whatever the press
+// order — at an intersection offering both, the turn wins. Within each
+// class (turn, straight) the most recently pressed direction wins, so
+// opposite held turns resolve to the latest press. A reversal is only
+// a candidate when it is the most recently pressed held direction:
+// otherwise holding opposite directions would flip the player back and
+// forth every frame, since each direction is the other's reversal.
+// When stopped there is no current direction, so the order stays
+// most-recent-first (buffer first).
 function candidateDirs(p) {
   const list = [];
   const push = (d) => { if (d && !list.some((x) => x.dr === d.dr && x.dc === d.dc)) list.push(d); };
-  push(inputBuffer);
+  // Most recent input wins between the two buffers (swipeBuffer.at
+  // vs inputBuffer.at); then the other buffer.
+  if (inputBuffer && swipeBuffer) {
+    if (swipeBuffer.at > inputBuffer.at) {
+      push(swipeBuffer); push(inputBuffer);
+    } else {
+      push(inputBuffer); push(swipeBuffer);
+    }
+  } else {
+    push(inputBuffer); push(swipeBuffer);
+  }
   if (!p.sliding) {
     for (const c of joystickCandidates(p.dir)) push(c);
-    push(desiredDir());
+    // Held keyboard directions, most recently pressed first.
+    const held = heldDirs.slice().reverse().map((h) => h.dir);
+    if (p.dir.dr === 0 && p.dir.dc === 0) {
+      for (const d of held) push(d);
+    } else {
+      const isReversal = (d) => d.dr === -p.dir.dr && d.dc === -p.dir.dc;
+      const isTurn = (d) => d.dr * p.dir.dr + d.dc * p.dir.dc === 0;
+      const mostRecent = heldDirs.length ? heldDirs[heldDirs.length - 1].dir : null;
+      if (mostRecent && isReversal(mostRecent)) push(mostRecent);
+      for (const d of held) if (isTurn(d)) push(d);
+      for (const d of held) if (!isReversal(d) && !isTurn(d)) push(d);
+    }
   }
   return list;
 }
@@ -155,7 +200,9 @@ function spawnPlayer() {
   // The 1-step input buffer does not survive a (re)spawn — this covers
   // death, level start, restart, and reset (all of which call spawnPlayer).
   inputBuffer = null;
+  swipeBuffer = null;
   if (typeof endJoystick === "function") endJoystick(); // drop active joystick intent
+  if (!playerStart) return; // no P tile: nothing to place (defensive; all shipped maps have one)
   playerMouth = 0.5; // a freshly-placed player starts half-open
   playerFacing = { dr: 0, dc: 1 }; // face right on (re)spawn
   const p = {
@@ -172,7 +219,6 @@ function spawnPlayer() {
     turnOldDir: null,      // direction before the turn
     turnNewDir: null,      // direction after the turn
     turnFrame: 0,          // current frame of the turn (0-indexed)
-    turnPre: 0,            // pre-turn pixels (3 or 4, based on entry side)
     turnPost: 0,           // post-turn pixels (4 or 3, based on entry side)
     turnCenterRow: 0,      // row of the turn center tile
     turnCenterCol: 0,      // col of the turn center tile
@@ -187,6 +233,9 @@ function spawnPlayer() {
 // Reset the player to its start position — the fallback for an unexpected
 // screen-wrap state (applyWrap() returning null).
 function resetPlayerToStart(p) {
+  if (!playerStart) return; // no P tile: keep current position (defensive)
+  playerMouth = 0.5; // match spawnPlayer: half-open, facing right
+  playerFacing = { dr: 0, dc: 1 };
   p.dir = { dr: 0, dc: 0 };
   p.sliding = false;
   p.turning = false;
@@ -195,7 +244,6 @@ function resetPlayerToStart(p) {
   p.turnOldDir = null;
   p.turnNewDir = null;
   p.turnFrame = 0;
-  p.turnPre = 0;
   p.turnPost = 0;
   p.turnCenterRow = 0;
   p.turnCenterCol = 0;
@@ -206,6 +254,7 @@ function resetPlayerToStart(p) {
   p.accX = 0;
   p.accY = 0;
   inputBuffer = null;
+  swipeBuffer = null;
 }
 
 // True position (native px): the committed tile center plus the sub-tile
@@ -247,20 +296,23 @@ function updatePlayer(p, step) {
   const speed = getPlayerSpeed();
   const pxPerFrame = speed * 8 / 60;
   // No steering of any kind while sliding away from a wrap edge
-  // (candidateDirs suppresses joystick/held intent while sliding).
+  // (candidateDirs suppresses held and joystick intent while sliding).
 
-  // Standing still: try steering candidates in order (keyboard buffer,
-  // then joystick axes, then held direction); start in the first that is
-  // open from the current tile (a tunnel exit counts as open); otherwise
+  // Standing still: try steering candidates in order (newer of
+  // inputBuffer/swipeBuffer first, then the other, then joystick
+  // candidates, then held direction); start in the first that is open
+  // from the current tile (a tunnel exit counts as open); otherwise
   // stay at the tile center.
+  let started = false; // just started moving from a stop this frame
   if (p.dir.dr === 0 && p.dir.dc === 0) {
     const tr = tileOfY(p.y);
     const tc = tileOfX(p.x);
-    let started = false;
     for (const cand of candidateDirs(p)) {
       if (isFloor(tr + cand.dr, tc + cand.dc) ||
           isTunnelExit(tr + cand.dr, tc + cand.dc)) {
         p.dir = { dr: cand.dr, dc: cand.dc };
+        if (inputBuffer && inputBuffer.dr === cand.dr && inputBuffer.dc === cand.dc) inputBuffer = null;
+        if (swipeBuffer && swipeBuffer.dr === cand.dr && swipeBuffer.dc === cand.dc) swipeBuffer = null;
         started = true;
         break;
       }
@@ -271,11 +323,37 @@ function updatePlayer(p, step) {
   // Reversal: if any steering candidate is exactly opposite the current
   // one, reverse immediately from the current position (position is
   // preserved). Not allowed while in a cornering turn (the turn is a
-  // fixed maneuver) or while sliding away from a wrap edge.
-  const reversal = (!p.turning && !p.sliding)
+  // fixed maneuver), while sliding away from a wrap edge, or in the
+  // same frame the player just started from a stop.
+  let reversal = (!started && !p.turning && !p.sliding)
     ? candidateDirs(p).find((cand) => cand.dr === -p.dir.dr && cand.dc === -p.dir.dc)
     : null;
   if (reversal) {
+    // Recency gate: a reversal from a stale buffer must not outrank a
+    // newer held press, and a held reversal must not outrank a newer
+    // buffer intent. A live joystick reversal is always current, so
+    // it always qualifies. (Held reversals are already gated in
+    // candidateDirs to the most recent held direction.)
+    const isLiveJoystick = joystick && joystickCandidates(p.dir).some(
+      (cand) => cand.dr === reversal.dr && cand.dc === reversal.dc);
+    if (!isLiveJoystick) {
+      const bufferMatch = (inputBuffer && inputBuffer.dr === reversal.dr && inputBuffer.dc === reversal.dc)
+        ? inputBuffer
+        : (swipeBuffer && swipeBuffer.dr === reversal.dr && swipeBuffer.dc === reversal.dc ? swipeBuffer : null);
+      const mostRecentHeld = heldDirs.length ? heldDirs[heldDirs.length - 1] : null;
+      const newestBufferAt = Math.max(
+        inputBuffer ? inputBuffer.at : -Infinity,
+        swipeBuffer ? swipeBuffer.at : -Infinity);
+      if (bufferMatch && mostRecentHeld && mostRecentHeld.at > bufferMatch.at) reversal = null;
+      else if (!bufferMatch && mostRecentHeld && newestBufferAt > mostRecentHeld.at) reversal = null;
+    }
+  }
+  if (reversal) {
+    // The reversal consumes any buffer holding its direction, so a
+    // consumed swipe cannot later become a perpendicular candidate
+    // within its remaining span.
+    if (inputBuffer && inputBuffer.dr === reversal.dr && inputBuffer.dc === reversal.dc) inputBuffer = null;
+    if (swipeBuffer && swipeBuffer.dr === reversal.dr && swipeBuffer.dc === reversal.dc) swipeBuffer = null;
     // Reverse: re-base to the next center so the true position is
     // preserved (no snap), then flip the direction. The accumulator is a
     // positive distance in the direction of motion, so moving the center
@@ -307,9 +385,12 @@ function updatePlayer(p, step) {
   if (!p.sliding && (p.dir.dr !== 0 || p.dir.dc !== 0)) {
     const nextRow = tileOfY(p.y) + p.dir.dr;
     const nextCol = tileOfX(p.x) + p.dir.dc;
-    // First perpendicular candidate open from the next tile centre.
+    // First perpendicular candidate open from the next tile centre. The
+    // next tile itself must be floor or a tunnel exit — a corner turn
+    // cannot start toward a wall tile.
     const steer = candidateDirs(p).find((cand) =>
       cand.dr !== p.dir.dr && cand.dc !== p.dir.dc &&
+      (isFloor(nextRow, nextCol) || isTunnelExit(nextRow, nextCol)) &&
       (isFloor(nextRow + cand.dr, nextCol + cand.dc) ||
        isTunnelExit(nextRow + cand.dr, nextCol + cand.dc)));
     const acc = p.dir.dc !== 0 ? p.accX : p.accY;
@@ -336,7 +417,7 @@ function updatePlayer(p, step) {
   if (p.dir.dr !== 0) p.accY += pxPerFrame;
 
   // Pixel-level cornering (player only): if a perpendicular candidate is
-  // pending (keyboard buffer first, then joystick axes, then held) and
+  // pending (newer of inputBuffer/swipeBuffer first, then joystick, then held) and
   // the player is within the pre-turn window — a few pixels before the
   // next tile center — and the new direction is open from that center,
   // begin the cornering turn.
@@ -349,6 +430,7 @@ function updatePlayer(p, step) {
       const nextCol = tileOfX(p.x) + p.dir.dc;
       const steer = candidateDirs(p).find((cand) =>
         cand.dr !== p.dir.dr && cand.dc !== p.dir.dc &&
+        (isFloor(nextRow, nextCol) || isTunnelExit(nextRow, nextCol)) &&
         (isFloor(nextRow + cand.dr, nextCol + cand.dc) ||
          isTunnelExit(nextRow + cand.dr, nextCol + cand.dc)));
       if (steer) {
@@ -358,18 +440,37 @@ function updatePlayer(p, step) {
     }
   }
 
-  // Tile arrival: the player has reached (or passed) the next tile center.
-  // The accumulator is in native pixels; one tile = NATIVE_TILE (8) px.
+  // Tile arrival: truePos has reached (or passed) the next tile center
+  // ahead of the committed position p.x/p.y — not a fixed NATIVE_TILE
+  // from it. At the half-tile spawn p.x is a tile boundary, so the
+  // adjacent center is 4 px ahead, not 8; after a corner turn the
+  // settled position is `post` px past a center, so the next center
+  // is NATIVE_TILE - post px ahead. Committing only to that center
+  // preserves the offset (no snap-back). The accumulator becomes the
+  // overshoot past the new center.
   // (The wall stop is handled by the early check above — the player stops
   // dead at the current tile center, the last valid place a ghost can catch
   // it, without advancing into the wall tile.)
-  while (p.accX >= CONFIG.NATIVE_TILE || p.accY >= CONFIG.NATIVE_TILE) {
-    const stepX = Math.floor(p.accX / CONFIG.NATIVE_TILE) * CONFIG.NATIVE_TILE;
-    const stepY = Math.floor(p.accY / CONFIG.NATIVE_TILE) * CONFIG.NATIVE_TILE;
-    p.x += stepX * p.dir.dc;
-    p.y += stepY * p.dir.dr;
-    p.accX -= stepX;
-    p.accY -= stepY;
+  while (p.dir.dc !== 0 || p.dir.dr !== 0) {
+    if (p.dir.dc !== 0) {
+      const center = tileOfX(p.x) * CONFIG.NATIVE_TILE + 4;
+      const nextCenter = p.dir.dc > 0
+        ? (center > p.x ? center : center + CONFIG.NATIVE_TILE)
+        : (center < p.x ? center : center - CONFIG.NATIVE_TILE);
+      const stepDist = Math.abs(nextCenter - p.x);
+      if (p.accX < stepDist) break;
+      p.x = nextCenter;
+      p.accX -= stepDist;
+    } else {
+      const center = tileOfY(p.y) * CONFIG.NATIVE_TILE + 4;
+      const nextCenter = p.dir.dr > 0
+        ? (center > p.y ? center : center + CONFIG.NATIVE_TILE)
+        : (center < p.y ? center : center - CONFIG.NATIVE_TILE);
+      const stepDist = Math.abs(nextCenter - p.y);
+      if (p.accY < stepDist) break;
+      p.y = nextCenter;
+      p.accY -= stepDist;
+    }
 
     // Stepped off the grid on a tunnel line: wrap to the opposite side.
     const [wr, wc] = applyWrap(tileOfY(p.y), tileOfX(p.x), p);
@@ -398,20 +499,25 @@ function updatePlayer(p, step) {
       p.pause = CONFIG.POWER_PELLET_PAUSE;
     }
 
-    // Steering: try candidates in order — the 1-step input buffer first
-    // (a pressed direction remembered for this tile center), then
-    // joystick axes, then the held direction. The first candidate open
-    // from here (and not the direction already being moved) commits.
-    // Joystick intent is re-evaluated per frame, not consumed. The
-    // buffer lives until this tile center: cleared whether or not the
-    // turn was taken.
+    // Steering: try candidates in order — newer of inputBuffer/
+    // swipeBuffer first, then the other, then joystick candidates,
+    // then held direction. The first candidate open from here (and
+    // not the direction already being moved) commits. inputBuffer
+    // lives until this tile center: cleared whether or not the turn
+    // was taken. swipeBuffer is consumed only if this turn uses its
+    // direction; otherwise it loses one tile of its 5-tile span.
     const steer2 = candidateDirs(p).find((cand) =>
       cand.dr !== p.dir.dr && cand.dc !== p.dir.dc &&
       (isFloor(tileOfY(p.y) + cand.dr, tileOfX(p.x) + cand.dc) ||
        isTunnelExit(tileOfY(p.y) + cand.dr, tileOfX(p.x) + cand.dc)));
     if (steer2) {
       p.dir = { dr: steer2.dr, dc: steer2.dc };
+      if (swipeBuffer && swipeBuffer.dr === steer2.dr && swipeBuffer.dc === steer2.dc) swipeBuffer = null;
     }
     inputBuffer = null;
+    if (swipeBuffer) {
+      swipeBuffer.tilesLeft -= 1;
+      if (swipeBuffer.tilesLeft <= 0) swipeBuffer = null;
+    }
   }
 }

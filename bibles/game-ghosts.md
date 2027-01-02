@@ -41,7 +41,8 @@ slider override `gameSpeedScale` when set). Base values
 ## Targeting (greedy, no pathfinding)
 
 `ghostTargetTile(g)` (`ghosts.js`) picks a target tile, then
-`pickGhostDir(g)` (`ghosts.js`) steps toward it greedily. The target-display
+`decideGhostDirAhead(g)` (`ghosts.js`) steps toward it greedily (see
+Steering). The target-display
 info (`drawTargetDisplay`, `render.js`) reuses `ghostTargetTile` for
 render-only lines, free ghosts (per-ghost toggles, default off). The coloured
 path scores the adjacent tile (`row + dr`) from the live target, including the
@@ -69,14 +70,19 @@ heading-only segment in the dimmed frightened colour:
   - id 4 (Clove): if the straight-line (Euclidean) distance to the player is
     **≥ 8 tiles** (raw `tileOfY`/`tileOfX` of the ghost vs `playerCenterTile()`),
     chase the player; otherwise **flee** to its scatter corner.
-- **Steering** (`pickGhostDir`): the 180° reverse direction is always
-  excluded. Frightened ghosts try a **deterministic PRNG** pick
+- **Steering** (`decideGhostDirAhead` / `pickGhostDirAtTile`): on **entering**
+  a tile, the ghost decides for the **next tile** along its current direction:
+  it examines that next tile's exits, discarding wall-blocked exits and the
+  180° reverse (always excluded), and scores the test tile **one tile beyond
+  the next tile** in each exit direction. The decision is stored as
+  `pendingDir` and applied when the ghost arrives at the next tile; the
+  target and frightened state are sampled at decision time. Normal ghosts
+  take the **greedy Euclidean minimum** over the test tiles; ties break up >
+  left > down > right. Frightened ghosts try a **deterministic PRNG** pick
   (re-seeded at level start / death, `seedFrightenedPrng`, `ghosts.js`), then
   the remaining directions in the fixed order UP > LEFT > DOWN > RIGHT.
-  Normal ghosts take the **greedy Euclidean minimum** over the test tile
-  two tiles beyond the current tile in each direction; ties break up >
-  left > down > right. Ghosts turn **only at tile centers** (no input buffer,
-  no pixel-level cornering — see `game-movement.md`).
+  Ghosts turn **only at tile centers** (no input buffer, no pixel-level
+  cornering — see `game-movement.md`).
 
 ## "Elroy" — Angler chaser speed-up
 
@@ -99,7 +105,7 @@ the post-death suspension rule (see `pac-ghosts.md`).
 
 Thresholds count regular dots only (`pellets.size`; power pellets excluded),
 and `updateChaserSpeedUp` is invoked only on a regular pellet eat and on
-Clove clearing the house. Speed-up is **suspended after Angler's death**
+Clove clearing the house. Speed-up is **suspended after any player death**
 until Clove (id 4) leaves the house (the house-release flag clears it).
 See `game-rules.md` / house section.
 
@@ -111,10 +117,10 @@ See `game-rules.md` / house section.
   (`ghosts.js`) = `CONFIG.FRIGHTENED_DURATIONS` by level (`config.js`):
   **L1 6, L2 5, L3 4, L4 3, L5 2, L6 5, L7 2, L8 2, L9 1, L10 5, L11 2,
   L12 1, L13 1, L14 3, L15 1, L16 1, L17 0, L18 1, L19+ 0** (0 = no frightened
-  state; the power pellet reverses every non-eyes ghost immediately instead,
-  including in-house ghosts). Every energizer also sets a staggered
-  `pendingReverse` on each non-in-house, non-eyes ghost (including a second
-  energizer while already frightened); the timer refreshes to the full
+  state). Every energizer sets a staggered `pendingReverse` on each
+  non-in-house, non-eyes ghost — including a duration-0 energizer, which
+  reverses with no frightened state — obeyed on next tile entry (including a
+  second energizer while already frightened); the timer refreshes to the full
   duration and the eating chain resets.
 - **Timer** runs down in `updateFrightened()` (`rules.js`); the **scatter/chase
   mode timer is frozen** while `frightenedTimer > 0` (`main.js`).
@@ -158,8 +164,12 @@ See `game-rules.md` / house section.
   start **inside** the house with `awaitingRelease = true`.
 - **House geometry** is derived from the map at load
   (`deriveGhostHouse`, `maps.js`): the `H` tiles form the house, the
-  `D` tile is the door; each in-house ghost gets a slot in the house floor
-  (id 2 left, id 3 center, id 4 right) and the door tile is its exit.
+  `D` pair is the door (`colCenter` = border between the two `D` tiles).
+  Each ghost gets a slot (also its eyes-return point), positioned
+  fractionally, not on a tile: id 1 at `(colCenter, setTop)`, ids 2–4 at row `setTop + 3`
+  (offset +4 px) — id 2 at the midpoint of the left wall's outer edge
+  and `colCenter`, id 3 at `colCenter`, id 4 at the midpoint of
+  `colCenter` and the right wall's outer edge.
 - **Release** happens in `updateHouseRelease()` (`ghosts.js`), every step:
   1. **Personal dot limit** (`CONFIG.HOUSE_DOT_LIMITS`, `config.js`):
      preference id 3 (Coral) > id 2 (Lumen) > id 4 (Clove). The band
@@ -172,11 +182,14 @@ See `game-rules.md` / house section.
      (`resetHouseRelease("global")` after a death). The counter is
      cumulative/sequential: Coral releases at 7, then Lumen at 17, then
      Clove at 32, with no reset on Coral or Lumen release; the mode
-     returns to personal only on Clove's release.
+     returns to personal only when Clove releases **via the dot counter at
+     32** — a no-dot Clove release leaves global mode in effect.
   3. **No-dot safety timer**: if the player eats no dots for
      `CONFIG.HOUSE_NODOT_TIME` (4 s L1–4 / 3 s L5+, `config.js`), the
      single most-preferred awaiting ghost is released and the timer resets.
      Regular pellets reset `noDotTimer` in `checkPellets`; power pellets do not.
+     In personal mode a no-dot release also resets `houseDotCounter` to 0
+     (next ghost counts from 0); global mode keeps counting.
 - On release: the ghost exits through the door, then plays normally.
   It sets direction left only if the left neighbour is `isGhostFloor`,
   else falls back to `pickGhostDir` (divergence: the original moves right
@@ -184,7 +197,7 @@ See `game-rules.md` / house section.
 
 ## Scatter/chase mode cycle
 
-Owned by `main.js` (`modeCycleForLevel`, `main.js`;
+Owned by `main.js` (`cycleForLevel`, `main.js`;
 `startModeCycle`, `main.js`; `updateModeTimer`, `main.js`):
 
 - The cycle **resets at every level start and after each death**
@@ -197,11 +210,16 @@ Owned by `main.js` (`modeCycleForLevel`, `main.js`;
   - L5+: scatter 5 s, chase 20 s, scatter 5 s, chase 20 s, scatter 5 s,
     chase 1037 s, scatter 1/60 s, chase forever.
 - The `1/60 s` scatter phase and the "chase forever" tail make later levels
-  effectively permanent chase mode.
+  effectively permanent chase mode. Expiry of the final `1/60 s` scatter sets
+  `game.mode` to `chase` and issues the reversal below; the timer then stays
+  at 0 and no further transitions fire.
+- `cycleForLevel` takes only the level; all map modes use the
+  durations above.
 - Mode switching flips `game.mode` (`scatter` / `chase`); each ghost's target
   and steering respond per the targeting rules above. **Reversal**: on any
-  mode change, `pendingReverse` is set on free (non-house, non-eyes) ghosts
-  that are moving; it is consumed at the next tile arrival in `updateGhost`
+  mode change — including the terminal scatter→chase transition —
+  `pendingReverse` is set on free (non-house, non-eyes) ghosts that are
+  moving; it is consumed at the next tile arrival in `updateGhost`
   (`main.js`, `ghosts.js`).
 
 ## Known divergences from the original
@@ -217,10 +235,10 @@ Owned by `main.js` (`modeCycleForLevel`, `main.js`;
 - **Red zones**: in the ghost-house slice (columns from the house wall
   outer edges), horizontal runs with an upward branch inside the slice
   forbid turning **up** (down/left/right allowed) for non-frightened
-  ghosts (`pickGhostDir` checks `!frightened` and `isInRedZone`, no mode
-  check). The first horizontal, lowest floor, and first downward-path
+  ghosts (`pickGhostDirAtTile` checks `!frightened` and `isInRedZone` at
+  the examined tile, no mode check). The first horizontal, lowest floor, and first downward-path
   crossing rows are excluded; a row is disqualified when a qualifying run
   (length ≥ 2, upward branch) contains a trap tile. Derivation:
   `deriveRedZones` / `isInRedZone` (`maps.js`).
-- **Eyes return**: eyes path to each ghost's spawn slot (Angler to Coral's),
-  not to a fixed tile above the door.
+- **Eyes return**: eyes path to each ghost's house slot (Angler
+  to Coral's), not to a fixed tile above the door.
